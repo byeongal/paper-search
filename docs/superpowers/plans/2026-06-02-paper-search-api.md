@@ -2251,3 +2251,188 @@ git commit -m "chore: 품질 게이트 통과를 위한 정리"
 ```
 
 (수정 사항이 없으면 이 커밋은 생략)
+
+---
+
+### Task 16: 하이브리드 검색의 선택적 검색식 필터 (스펙 §7.1, 2026-06-02 추가)
+
+**Files:**
+- Modify: `app/papers/schemas.py`
+- Modify: `app/papers/service.py`
+- Modify: `app/papers/router.py`
+- Test: `tests/papers/test_search_api.py`
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`tests/papers/test_search_api.py` 끝에 추가:
+
+```python
+async def test_hybrid_search_with_expression_filters_both_subqueries(
+    client, fake_opensearch, fake_embeddings
+) -> None:
+    response = await client.post(
+        "/papers/search/hybrid",
+        json={"query": "고체 전해질 배터리", "expression": "배터리*!엔진", "limit": 2},
+    )
+
+    assert response.status_code == 200
+    expected_filter = {
+        "bool": {
+            "must": [{"multi_match": {"query": "배터리", "fields": ["title", "abstract"]}}],
+            "must_not": [{"multi_match": {"query": "엔진", "fields": ["title", "abstract"]}}],
+        }
+    }
+    queries = fake_opensearch.last_search["body"]["query"]["hybrid"]["queries"]
+    assert queries[0] == {
+        "bool": {
+            "must": [
+                {
+                    "multi_match": {
+                        "query": "고체 전해질 배터리",
+                        "fields": ["title", "abstract"],
+                    }
+                }
+            ],
+            "filter": [expected_filter],
+        }
+    }
+    assert queries[1] == {
+        "knn": {
+            "embedding": {
+                "vector": [0.2] * EMBEDDING_DIMENSION,
+                "k": 2,
+                "filter": expected_filter,
+            }
+        }
+    }
+
+
+async def test_hybrid_search_without_expression_keeps_plain_queries(
+    client, fake_opensearch, fake_embeddings
+) -> None:
+    await client.post("/papers/search/hybrid", json={"query": "고체 전해질 배터리", "limit": 2})
+
+    queries = fake_opensearch.last_search["body"]["query"]["hybrid"]["queries"]
+    assert queries[0] == {
+        "multi_match": {"query": "고체 전해질 배터리", "fields": ["title", "abstract"]}
+    }
+    assert "filter" not in queries[1]["knn"]["embedding"]
+
+
+async def test_hybrid_search_invalid_expression_returns_400(
+    client, fake_opensearch, fake_embeddings
+) -> None:
+    response = await client.post(
+        "/papers/search/hybrid", json={"query": "배터리", "expression": "!엔진"}
+    )
+
+    assert response.status_code == 400
+```
+
+- [ ] **Step 2: 테스트 실패 확인**
+
+Run: `uv run pytest tests/papers/test_search_api.py -v`
+Expected: 신규 3개 중 expression 관련 2개 FAIL (422 또는 필터 미적용), 기존 PASS 유지
+
+- [ ] **Step 3: 구현**
+
+`app/papers/schemas.py` — `HybridSearchRequest`를 다음으로 교체:
+
+```python
+class HybridSearchRequest(_TextSearchRequest):
+    """BM25 + 벡터 점수 융합 검색 요청.
+
+    expression이 주어지면 검색식 조건을 만족하는 논문만을 대상으로 랭킹한다
+    (필터 — 점수에는 영향 없음).
+    """
+
+    expression: str | None = None
+
+    @field_validator("expression")
+    @classmethod
+    def validate_optional_expression(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _require_text(value)
+```
+
+`app/papers/service.py` — `search_hybrid`를 다음으로 교체:
+
+```python
+async def search_hybrid(
+    opensearch: AsyncOpenSearch,
+    embeddings: EmbeddingClient,
+    index: str,
+    query: str,
+    limit: int,
+    expression: str | None = None,
+) -> SearchResponse:
+    """BM25(multi_match)와 벡터 점수를 정규화 파이프라인으로 융합해 검색한다.
+
+    expression이 주어지면 검색식 조건을 양쪽 서브쿼리의 필터로 적용한다
+    (점수 영향 없음 — 스펙 §7.1).
+    """
+    embedding = await embeddings.embed_query(query)
+    bm25_query: dict[str, Any] = {
+        "multi_match": {"query": query, "fields": list(query_builder.SEARCH_FIELDS)}
+    }
+    knn_inner: dict[str, Any] = {"vector": embedding, "k": limit}
+    if expression is not None:
+        filter_query = query_builder.build_query(kipris.parse(expression))
+        bm25_query = {"bool": {"must": [bm25_query], "filter": [filter_query]}}
+        knn_inner = {**knn_inner, "filter": filter_query}
+    body = {
+        "size": limit,
+        "_source": _SOURCE_WITHOUT_EMBEDDING,
+        "track_total_hits": True,
+        "query": {"hybrid": {"queries": [bm25_query, {"knn": {"embedding": knn_inner}}]}},
+    }
+    response = await opensearch.search(
+        index=index, body=body, params={"search_pipeline": HYBRID_PIPELINE_ID}
+    )
+    return _to_search_response(response)
+```
+
+(`from typing import Any` import가 service.py에 없으면 추가.)
+
+`app/papers/router.py` — `search_hybrid` 라우트의 service 호출에 `expression` 전달:
+
+```python
+    return await service.search_hybrid(
+        opensearch,
+        embeddings,
+        settings.papers_index,
+        payload.query,
+        payload.limit,
+        expression=payload.expression,
+    )
+```
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `uv run pytest tests/ -v`
+Expected: 전체 PASS (71개)
+
+- [ ] **Step 5: 통합 테스트 보강 (선택 검증)**
+
+`tests/integration/test_search_integration.py`의 `test_index_search_and_count_end_to_end` 끝에 추가:
+
+```python
+    # 하이브리드 + 검색식 필터: 전해질 조건으로 모수를 좁히면 배터리 논문만 잡힌다
+    filtered_hybrid = await service.search_hybrid(
+        opensearch, embeddings, TEST_INDEX, "모델 경량화", limit=2, expression="전해질*!신경망"
+    )
+    assert filtered_hybrid.total == 1
+    assert filtered_hybrid.papers[0].id == battery.id
+```
+
+Run: `uv run pytest tests/integration/ -v` (서비스 기동 시)
+Expected: PASS
+
+- [ ] **Step 6: 품질 게이트와 커밋**
+
+```bash
+uv run ruff format . && uv run ruff check . && uv run ty check && uv run pytest tests/ -q
+git add app/papers/schemas.py app/papers/service.py app/papers/router.py tests/papers/test_search_api.py tests/integration/test_search_integration.py
+git commit -m "feat: 하이브리드 검색에 선택적 KIPRIS 검색식 필터 추가"
+```

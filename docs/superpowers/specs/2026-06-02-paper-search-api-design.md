@@ -70,7 +70,7 @@ app/
 | `GET /papers/{paper_id}` | — | 단건 조회 | 200 / 404 |
 | `POST /papers/search/semantic` | `{query, limit=10}` | 발명 내용 → kNN 벡터 검색 | `{total, papers: [...]}` |
 | `POST /papers/search/expression` | `{expression, limit=10}` | KIPRIS 검색식 → 제목+초록 multi_match | `{total, papers: [...]}` |
-| `POST /papers/search/hybrid` | `{query, limit=10}` | BM25 + 벡터 점수 융합 | `{total, papers: [...]}` |
+| `POST /papers/search/hybrid` | `{query, expression?, limit=10}` | BM25 + 벡터 점수 융합 (선택적 검색식 필터) | `{total, papers: [...]}` |
 | `POST /papers/count` | `{expression}` | 검색식에 맞는 논문 개수만 | `{total}` |
 
 - 검색 결과 항목: `{id, title, authors, abstract, score}`
@@ -186,6 +186,17 @@ primary  := "(" expr ")" | '"문구"' | 단어
 - 파이프라인은 앱 기동 시 생성(idempotent)하고, 하이브리드 검색 요청에서
   `search_pipeline` 파라미터로 지정한다.
 
+### 7.1 선택적 검색식 필터 (2026-06-02 추가 결정)
+
+- `expression`(KIPRIS 검색식)은 선택 필드다. 주어지면 검색식 조건을 만족하는
+  논문만을 대상으로 BM25+벡터 점수 융합 랭킹을 수행한다. 없으면 기존 동작 그대로.
+- 필터는 점수에 영향을 주지 않으며 두 서브쿼리 모두에 적용한다:
+  - BM25 서브쿼리: `bool.must=[multi_match] + bool.filter=[검색식 쿼리]`
+  - kNN 서브쿼리: `knn.embedding.filter = 검색식 쿼리` (efficient k-NN filtering)
+- 잘못된 검색식은 동일하게 400(`InvalidSearchExpression`)으로 매핑된다.
+- 근거: 변리사가 검색식으로 모수를 통제하면서 그 안에서 유사도 순으로 보는
+  워크플로우. (기존 §11의 제외 항목을 사용자 요구로 범위에 편입)
+
 ## 8. 에러 처리
 
 기존 `app/exceptions.py`의 베이스를 상속한다 (컨벤션: service에서 맨 `HTTPException` 금지).
@@ -257,7 +268,5 @@ api:
 - 논문 수정/삭제/벌크 추가 API
 - offset 기반 페이징
 - NEAR(`^n`), 절단(`?`) 연산자
-- 검색식 필터 + 벡터 랭킹 결합 방식의 하이브리드 (점수 융합 방식으로 확정,
-  성능 평가 후 재검토)
 - RDB 저장 (기존 `app/database.py` 스켈레톤은 변경하지 않고 그대로 둠)
 - 인증/권한
