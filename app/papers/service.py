@@ -4,8 +4,12 @@ from opensearchpy import AsyncOpenSearch
 from opensearchpy.exceptions import NotFoundError
 
 from app.embeddings import EmbeddingClient
+from app.papers import kipris, query_builder
 from app.papers.exceptions import PaperNotFound
-from app.papers.schemas import PaperCreate, PaperResponse
+from app.papers.schemas import PaperCreate, PaperResponse, PaperSearchResult, SearchResponse
+
+
+_SOURCE_WITHOUT_EMBEDDING = {"excludes": ["embedding"]}
 
 
 async def add_paper(
@@ -28,3 +32,29 @@ async def get_paper(opensearch: AsyncOpenSearch, index: str, paper_id: str) -> P
         raise PaperNotFound() from exc
     # _source의 embedding 필드는 PaperResponse에 없으므로 Pydantic이 무시한다.
     return PaperResponse(id=response["_id"], **response["_source"])
+
+
+async def search_expression(opensearch: AsyncOpenSearch, index: str, expression: str, limit: int) -> SearchResponse:
+    """KIPRIS 검색식으로 제목+초록을 검색한다. total은 정확한 개수다."""
+    query = query_builder.build_query(kipris.parse(expression))
+    body = {
+        "size": limit,
+        "_source": _SOURCE_WITHOUT_EMBEDDING,
+        "track_total_hits": True,
+        "query": query,
+    }
+    response = await opensearch.search(index=index, body=body)
+    return _to_search_response(response)
+
+
+async def count_papers(opensearch: AsyncOpenSearch, index: str, expression: str) -> int:
+    """KIPRIS 검색식 조건을 만족하는 논문 개수를 반환한다."""
+    query = query_builder.build_query(kipris.parse(expression))
+    response = await opensearch.count(index=index, body={"query": query})
+    return response["count"]
+
+
+def _to_search_response(response: dict) -> SearchResponse:
+    hits = response["hits"]
+    papers = [PaperSearchResult(id=hit["_id"], score=hit["_score"], **hit["_source"]) for hit in hits["hits"]]
+    return SearchResponse(total=hits["total"]["value"], papers=papers)

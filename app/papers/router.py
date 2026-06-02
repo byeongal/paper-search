@@ -2,7 +2,14 @@ from fastapi import APIRouter, status
 
 from app.papers import service
 from app.papers.dependencies import EmbeddingsDep, OpenSearchDep, SettingsDep
-from app.papers.schemas import PaperCreate, PaperResponse
+from app.papers.schemas import (
+    CountRequest,
+    CountResponse,
+    ExpressionSearchRequest,
+    PaperCreate,
+    PaperResponse,
+    SearchResponse,
+)
 
 
 router = APIRouter(prefix="/papers", tags=["papers"])
@@ -25,3 +32,22 @@ async def get_paper(
     settings: SettingsDep,
 ) -> PaperResponse:
     return await service.get_paper(opensearch, settings.papers_index, paper_id)
+
+
+@router.post("/search/expression")
+async def search_expression(
+    payload: ExpressionSearchRequest,
+    opensearch: OpenSearchDep,
+    settings: SettingsDep,
+) -> SearchResponse:
+    return await service.search_expression(opensearch, settings.papers_index, payload.expression, payload.limit)
+
+
+@router.post("/count")
+async def count_papers(
+    payload: CountRequest,
+    opensearch: OpenSearchDep,
+    settings: SettingsDep,
+) -> CountResponse:
+    total = await service.count_papers(opensearch, settings.papers_index, payload.expression)
+    return CountResponse(total=total)
