@@ -1,0 +1,86 @@
+from pydantic import Field, field_validator
+
+from app.models import CustomModel
+
+
+DEFAULT_LIMIT = 10
+MAX_LIMIT = 100
+
+
+def _require_text(value: str) -> str:
+    """공백을 제거하고, 내용이 없으면 거부한다 (시스템 경계 검증)."""
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("공백만으로는 입력할 수 없습니다")
+    return stripped
+
+
+class PaperCreate(CustomModel):
+    title: str
+    authors: list[str] = Field(min_length=1)
+    abstract: str
+
+    @field_validator("title", "abstract")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        return _require_text(value)
+
+    @field_validator("authors")
+    @classmethod
+    def validate_authors(cls, value: list[str]) -> list[str]:
+        return [_require_text(author) for author in value]
+
+
+class PaperResponse(CustomModel):
+    id: str
+    title: str
+    authors: list[str]
+    abstract: str
+
+
+class PaperSearchResult(PaperResponse):
+    score: float
+
+
+class SearchResponse(CustomModel):
+    total: int
+    papers: list[PaperSearchResult]
+
+
+class CountResponse(CustomModel):
+    total: int
+
+
+class _TextSearchRequest(CustomModel):
+    query: str
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        return _require_text(value)
+
+
+class SemanticSearchRequest(_TextSearchRequest):
+    """발명 내용 기반 벡터 검색 요청."""
+
+
+class HybridSearchRequest(_TextSearchRequest):
+    """BM25 + 벡터 점수 융합 검색 요청."""
+
+
+class _ExpressionRequest(CustomModel):
+    expression: str
+
+    @field_validator("expression")
+    @classmethod
+    def validate_expression(cls, value: str) -> str:
+        return _require_text(value)
+
+
+class ExpressionSearchRequest(_ExpressionRequest):
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+
+
+class CountRequest(_ExpressionRequest):
+    """검색식 개수 조회 요청."""
