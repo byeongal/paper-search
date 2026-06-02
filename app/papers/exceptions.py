@@ -1,4 +1,4 @@
-from app.exceptions import BadRequest, NotFound
+from app.exceptions import BadRequest, DetailedException, NotFound
 
 
 class InvalidSearchExpression(BadRequest):
@@ -7,3 +7,8 @@ class InvalidSearchExpression(BadRequest):
 
 class PaperNotFound(NotFound):
     detail = "논문을 찾을 수 없습니다"
+
+
+class PaperAlreadyExists(DetailedException):
+    status_code = 409
+    detail = "이미 존재하는 논문 ID입니다"

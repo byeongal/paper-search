@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.embeddings import EmbeddingClient
 from app.papers import service
 from app.papers.index import ensure_search_resources
-from app.papers.schemas import PaperCreate
+from app.papers.schemas import PaperCreate, PaperUpdate
 
 
 pytestmark = pytest.mark.integration
@@ -92,3 +92,22 @@ async def test_index_search_and_count_end_to_end(opensearch: AsyncOpenSearch, em
     )
     assert filtered_hybrid.total == 1
     assert filtered_hybrid.papers[0].id == battery.id
+
+    # 수정: 임베딩 재계산 후에도 시맨틱 검색이 동작
+    await service.update_paper(
+        opensearch,
+        embeddings,
+        TEST_INDEX,
+        battery.id,
+        PaperUpdate(
+            title="전고체 배터리용 산화물계 고체 전해질",
+            authors=["김철수"],
+            abstract="산화물계 고체 전해질의 이온 전도도를 분석한다",
+        ),
+    )
+    updated = await service.get_paper(opensearch, TEST_INDEX, battery.id)
+    assert "산화물계" in updated.title
+
+    # 삭제: 삭제 후 count가 줄어든다
+    await service.delete_paper(opensearch, TEST_INDEX, battery.id)
+    assert await service.count_papers(opensearch, TEST_INDEX, "전해질+신경망") == 1

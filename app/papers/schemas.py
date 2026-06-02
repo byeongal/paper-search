@@ -1,3 +1,5 @@
+import uuid
+
 from pydantic import Field, field_validator
 
 from app.models import CustomModel
@@ -15,7 +17,9 @@ def _require_text(value: str) -> str:
     return stripped
 
 
-class PaperCreate(CustomModel):
+class PaperContent(CustomModel):
+    """논문 본문 필드 (생성/수정 공용)."""
+
     title: str
     authors: list[str] = Field(min_length=1)
     abstract: str
@@ -29,6 +33,16 @@ class PaperCreate(CustomModel):
     @classmethod
     def validate_authors(cls, value: list[str]) -> list[str]:
         return [_require_text(author) for author in value]
+
+
+class PaperCreate(PaperContent):
+    """id를 생략하면 서버가 UUID v4를 생성한다."""
+
+    id: uuid.UUID | None = None
+
+
+class PaperUpdate(PaperContent):
+    """PUT 전체 교체 요청 본문 (모든 필드 필수)."""
 
 
 class PaperResponse(CustomModel):

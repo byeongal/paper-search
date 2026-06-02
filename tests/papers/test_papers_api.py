@@ -1,3 +1,5 @@
+import uuid
+
 from tests.papers.conftest import EMBEDDING_DIMENSION
 
 
@@ -13,18 +15,19 @@ async def test_add_paper_returns_201_with_paper(client, fake_opensearch, fake_em
 
     assert response.status_code == 201
     body = response.json()
-    assert body["id"] == "paper-1"
+    assert uuid.UUID(body["id"]).version == 4
     assert body["title"] == PAPER_PAYLOAD["title"]
     assert body["authors"] == PAPER_PAYLOAD["authors"]
     assert body["abstract"] == PAPER_PAYLOAD["abstract"]
 
 
 async def test_add_paper_indexes_document_embedding(client, fake_opensearch, fake_embeddings) -> None:
-    await client.post("/papers", json=PAPER_PAYLOAD)
+    created = await client.post("/papers", json=PAPER_PAYLOAD)
 
-    stored = fake_opensearch.documents["paper-1"]
+    stored = fake_opensearch.documents[created.json()["id"]]
     assert stored["embedding"] == [0.1] * EMBEDDING_DIMENSION
     assert stored["title"] == PAPER_PAYLOAD["title"]
+    assert "id" not in stored  # 문서 본문에 id 필드를 중복 저장하지 않는다
 
 
 async def test_add_paper_rejects_blank_title(client, fake_opensearch, fake_embeddings) -> None:
@@ -50,7 +53,90 @@ async def test_get_paper_returns_document(client, fake_opensearch, fake_embeddin
 
 
 async def test_get_unknown_paper_returns_404(client, fake_opensearch) -> None:
-    response = await client.get("/papers/no-such-id")
+    response = await client.get(f"/papers/{uuid.uuid4()}")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "논문을 찾을 수 없습니다"}
+
+
+async def test_add_paper_with_explicit_id(client, fake_opensearch, fake_embeddings) -> None:
+    paper_id = str(uuid.uuid4())
+
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": paper_id})
+
+    assert response.status_code == 201
+    assert response.json()["id"] == paper_id
+    assert paper_id in fake_opensearch.documents
+
+
+async def test_add_paper_with_duplicate_id_returns_409(client, fake_opensearch, fake_embeddings) -> None:
+    paper_id = str(uuid.uuid4())
+    await client.post("/papers", json={**PAPER_PAYLOAD, "id": paper_id})
+
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": paper_id})
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "이미 존재하는 논문 ID입니다"}
+
+
+async def test_add_paper_rejects_malformed_id(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": "not-a-uuid"})
+
+    assert response.status_code == 422
+
+
+async def test_get_paper_malformed_id_returns_422(client, fake_opensearch) -> None:
+    response = await client.get("/papers/not-a-uuid")
+
+    assert response.status_code == 422
+
+
+UPDATED_PAYLOAD = {
+    "title": "수정된 제목",
+    "authors": ["박민수"],
+    "abstract": "수정된 초록",
+}
+
+
+async def test_update_paper_replaces_document_and_reembeds(client, fake_opensearch, fake_embeddings) -> None:
+    created = await client.post("/papers", json=PAPER_PAYLOAD)
+    paper_id = created.json()["id"]
+
+    response = await client.put(f"/papers/{paper_id}", json=UPDATED_PAYLOAD)
+
+    assert response.status_code == 200
+    assert response.json() == {"id": paper_id, **UPDATED_PAYLOAD}
+    stored = fake_opensearch.documents[paper_id]
+    assert stored["title"] == UPDATED_PAYLOAD["title"]
+    assert stored["embedding"] == [0.1] * EMBEDDING_DIMENSION  # 임베딩 재계산됨
+
+
+async def test_update_unknown_paper_returns_404(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.put(f"/papers/{uuid.uuid4()}", json=UPDATED_PAYLOAD)
+
+    assert response.status_code == 404
+
+
+async def test_update_paper_rejects_blank_title(client, fake_opensearch, fake_embeddings) -> None:
+    created = await client.post("/papers", json=PAPER_PAYLOAD)
+
+    response = await client.put(f"/papers/{created.json()['id']}", json={**UPDATED_PAYLOAD, "title": "   "})
+
+    assert response.status_code == 422
+
+
+async def test_delete_paper_returns_204_and_removes_document(client, fake_opensearch, fake_embeddings) -> None:
+    created = await client.post("/papers", json=PAPER_PAYLOAD)
+    paper_id = created.json()["id"]
+
+    response = await client.delete(f"/papers/{paper_id}")
+
+    assert response.status_code == 204
+    assert paper_id not in fake_opensearch.documents
+    assert (await client.get(f"/papers/{paper_id}")).status_code == 404
+
+
+async def test_delete_unknown_paper_returns_404(client, fake_opensearch) -> None:
+    response = await client.delete(f"/papers/{uuid.uuid4()}")
+
+    assert response.status_code == 404

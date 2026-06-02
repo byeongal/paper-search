@@ -1,5 +1,5 @@
 import pytest
-from opensearchpy.exceptions import NotFoundError
+from opensearchpy.exceptions import ConflictError, NotFoundError
 
 from app.main import app
 from app.papers.dependencies import get_embeddings, get_opensearch
@@ -46,10 +46,23 @@ class FakeOpenSearch:
         self.last_search: dict | None = None
         self.last_count_body: dict | None = None
 
-    async def index(self, index: str, body: dict, refresh: bool = False) -> dict:
-        doc_id = f"paper-{len(self.documents) + 1}"
-        self.documents[doc_id] = body
-        return {"_id": doc_id, "result": "created"}
+    async def create(self, index: str, id: str, body: dict, refresh: bool = False) -> dict:
+        if id in self.documents:
+            raise ConflictError(409, "version_conflict_engine_exception", {})
+        self.documents[id] = body
+        return {"_id": id, "result": "created"}
+
+    async def update(self, index: str, id: str, body: dict, refresh: bool = False) -> dict:
+        if id not in self.documents:
+            raise NotFoundError(404, "document_missing_exception", {})
+        self.documents[id] = {**self.documents[id], **body["doc"]}
+        return {"_id": id, "result": "updated"}
+
+    async def delete(self, index: str, id: str, refresh: bool = False) -> dict:
+        if id not in self.documents:
+            raise NotFoundError(404, "not_found", {})
+        del self.documents[id]
+        return {"_id": id, "result": "deleted"}
 
     async def get(self, index: str, id: str) -> dict:
         if id not in self.documents:
