@@ -2436,3 +2436,331 @@ uv run ruff format . && uv run ruff check . && uv run ty check && uv run pytest 
 git add app/papers/schemas.py app/papers/service.py app/papers/router.py tests/papers/test_search_api.py tests/integration/test_search_integration.py
 git commit -m "feat: 하이브리드 검색에 선택적 KIPRIS 검색식 필터 추가"
 ```
+
+---
+
+### Task 17: UUID v4 기반 ID + 수정(PUT)/삭제(DELETE) API (스펙 §4 ID 정책, 2026-06-02 추가)
+
+**Files:**
+- Modify: `app/papers/schemas.py`
+- Modify: `app/papers/exceptions.py`
+- Modify: `app/papers/service.py`
+- Modify: `app/papers/router.py`
+- Modify: `tests/papers/conftest.py`
+- Test: `tests/papers/test_papers_api.py`, `tests/integration/test_search_integration.py`
+
+배경: 문서 ID를 OpenSearch 자동 생성에서 UUID v4로 전환한다. 기존 개발 데이터는
+전부 삭제한다(운영 `papers` 인덱스 삭제 — lifespan이 재생성). PUT은 전체 교체
+(임베딩 재계산, upsert 아님), DELETE는 204. 중복 id POST는 409.
+
+- [ ] **Step 1: 테스트 fake 갱신** — `tests/papers/conftest.py`의 `FakeOpenSearch`에서
+  `index` 메서드를 제거하고 다음 3개 메서드로 교체 (import에 `ConflictError` 추가):
+
+```python
+from opensearchpy.exceptions import ConflictError, NotFoundError
+```
+
+```python
+    async def create(self, index: str, id: str, body: dict, refresh: bool = False) -> dict:
+        if id in self.documents:
+            raise ConflictError(409, "version_conflict_engine_exception", {})
+        self.documents[id] = body
+        return {"_id": id, "result": "created"}
+
+    async def update(self, index: str, id: str, body: dict, refresh: bool = False) -> dict:
+        if id not in self.documents:
+            raise NotFoundError(404, "document_missing_exception", {})
+        self.documents[id] = {**self.documents[id], **body["doc"]}
+        return {"_id": id, "result": "updated"}
+
+    async def delete(self, index: str, id: str, refresh: bool = False) -> dict:
+        if id not in self.documents:
+            raise NotFoundError(404, "not_found", {})
+        del self.documents[id]
+        return {"_id": id, "result": "deleted"}
+```
+
+- [ ] **Step 2: 실패하는 테스트 작성** — `tests/papers/test_papers_api.py`를 다음 내용으로 갱신:
+  - 파일 상단에 `import uuid` 추가
+  - 기존 `test_add_paper_returns_201_with_paper`의 `assert body["id"] == "paper-1"` 을
+    `assert uuid.UUID(body["id"]).version == 4` 로 교체
+  - 기존 `test_add_paper_indexes_document_embedding`에서 `fake_opensearch.documents["paper-1"]` 을
+    응답의 id로 조회하도록 교체:
+
+```python
+async def test_add_paper_indexes_document_embedding(client, fake_opensearch, fake_embeddings) -> None:
+    created = await client.post("/papers", json=PAPER_PAYLOAD)
+
+    stored = fake_opensearch.documents[created.json()["id"]]
+    assert stored["embedding"] == [0.1] * EMBEDDING_DIMENSION
+    assert stored["title"] == PAPER_PAYLOAD["title"]
+    assert "id" not in stored  # 문서 본문에 id 필드를 중복 저장하지 않는다
+```
+
+  - 기존 `test_get_unknown_paper_returns_404`의 경로를 `f"/papers/{uuid.uuid4()}"` 로 교체
+  - 파일 끝에 신규 테스트 추가:
+
+```python
+async def test_add_paper_with_explicit_id(client, fake_opensearch, fake_embeddings) -> None:
+    paper_id = str(uuid.uuid4())
+
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": paper_id})
+
+    assert response.status_code == 201
+    assert response.json()["id"] == paper_id
+    assert paper_id in fake_opensearch.documents
+
+
+async def test_add_paper_with_duplicate_id_returns_409(client, fake_opensearch, fake_embeddings) -> None:
+    paper_id = str(uuid.uuid4())
+    await client.post("/papers", json={**PAPER_PAYLOAD, "id": paper_id})
+
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": paper_id})
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "이미 존재하는 논문 ID입니다"}
+
+
+async def test_add_paper_rejects_malformed_id(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": "not-a-uuid"})
+
+    assert response.status_code == 422
+
+
+async def test_get_paper_malformed_id_returns_422(client, fake_opensearch) -> None:
+    response = await client.get("/papers/not-a-uuid")
+
+    assert response.status_code == 422
+
+
+UPDATED_PAYLOAD = {
+    "title": "수정된 제목",
+    "authors": ["박민수"],
+    "abstract": "수정된 초록",
+}
+
+
+async def test_update_paper_replaces_document_and_reembeds(
+    client, fake_opensearch, fake_embeddings
+) -> None:
+    created = await client.post("/papers", json=PAPER_PAYLOAD)
+    paper_id = created.json()["id"]
+
+    response = await client.put(f"/papers/{paper_id}", json=UPDATED_PAYLOAD)
+
+    assert response.status_code == 200
+    assert response.json() == {"id": paper_id, **UPDATED_PAYLOAD}
+    stored = fake_opensearch.documents[paper_id]
+    assert stored["title"] == UPDATED_PAYLOAD["title"]
+    assert stored["embedding"] == [0.1] * EMBEDDING_DIMENSION  # 임베딩 재계산됨
+
+
+async def test_update_unknown_paper_returns_404(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.put(f"/papers/{uuid.uuid4()}", json=UPDATED_PAYLOAD)
+
+    assert response.status_code == 404
+
+
+async def test_update_paper_rejects_blank_title(client, fake_opensearch, fake_embeddings) -> None:
+    created = await client.post("/papers", json=PAPER_PAYLOAD)
+
+    response = await client.put(
+        f"/papers/{created.json()['id']}", json={**UPDATED_PAYLOAD, "title": "   "}
+    )
+
+    assert response.status_code == 422
+
+
+async def test_delete_paper_returns_204_and_removes_document(
+    client, fake_opensearch, fake_embeddings
+) -> None:
+    created = await client.post("/papers", json=PAPER_PAYLOAD)
+    paper_id = created.json()["id"]
+
+    response = await client.delete(f"/papers/{paper_id}")
+
+    assert response.status_code == 204
+    assert paper_id not in fake_opensearch.documents
+    assert (await client.get(f"/papers/{paper_id}")).status_code == 404
+
+
+async def test_delete_unknown_paper_returns_404(client, fake_opensearch) -> None:
+    response = await client.delete(f"/papers/{uuid.uuid4()}")
+
+    assert response.status_code == 404
+```
+
+- [ ] **Step 3: 테스트 실패 확인**
+
+Run: `uv run pytest tests/papers/test_papers_api.py -v`
+Expected: 신규/수정 테스트 다수 FAIL (405 Method Not Allowed, AttributeError 등)
+
+- [ ] **Step 4: 구현**
+
+`app/papers/schemas.py` — `PaperCreate`를 다음 구조로 교체 (`import uuid` 추가):
+
+```python
+class PaperContent(CustomModel):
+    """논문 본문 필드 (생성/수정 공용)."""
+
+    title: str
+    authors: list[str] = Field(min_length=1)
+    abstract: str
+
+    @field_validator("title", "abstract")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        return _require_text(value)
+
+    @field_validator("authors")
+    @classmethod
+    def validate_authors(cls, value: list[str]) -> list[str]:
+        return [_require_text(author) for author in value]
+
+
+class PaperCreate(PaperContent):
+    """id를 생략하면 서버가 UUID v4를 생성한다."""
+
+    id: uuid.UUID | None = None
+
+
+class PaperUpdate(PaperContent):
+    """PUT 전체 교체 요청 본문 (모든 필드 필수)."""
+```
+
+`app/papers/exceptions.py` — 추가:
+
+```python
+from app.exceptions import BadRequest, DetailedException, NotFound
+```
+
+```python
+class PaperAlreadyExists(DetailedException):
+    status_code = 409
+    detail = "이미 존재하는 논문 ID입니다"
+```
+
+`app/papers/service.py` — `add_paper`를 교체하고 `update_paper`/`delete_paper`/`_build_document` 추가
+(import에 `import uuid`, `ConflictError`, `PaperAlreadyExists`, `PaperContent`, `PaperUpdate` 추가):
+
+```python
+async def add_paper(
+    opensearch: AsyncOpenSearch,
+    embeddings: EmbeddingClient,
+    index: str,
+    paper: PaperCreate,
+) -> PaperResponse:
+    """논문을 임베딩과 함께 색인한다. id가 없으면 UUID v4를 생성하고, 중복이면 409."""
+    paper_id = str(paper.id) if paper.id is not None else str(uuid.uuid4())
+    document = await _build_document(embeddings, paper)
+    try:
+        await opensearch.create(index=index, id=paper_id, body=document, refresh=True)
+    except ConflictError as exc:
+        raise PaperAlreadyExists() from exc
+    return PaperResponse(id=paper_id, **paper.model_dump(exclude={"id"}))
+
+
+async def update_paper(
+    opensearch: AsyncOpenSearch,
+    embeddings: EmbeddingClient,
+    index: str,
+    paper_id: str,
+    paper: PaperUpdate,
+) -> PaperResponse:
+    """논문 전체를 교체한다 (제목/초록 변경에 맞춰 임베딩 재계산). 없으면 404."""
+    document = await _build_document(embeddings, paper)
+    try:
+        await opensearch.update(index=index, id=paper_id, body={"doc": document}, refresh=True)
+    except NotFoundError as exc:
+        raise PaperNotFound() from exc
+    return PaperResponse(id=paper_id, **paper.model_dump())
+
+
+async def delete_paper(opensearch: AsyncOpenSearch, index: str, paper_id: str) -> None:
+    """논문을 삭제한다. 없으면 404."""
+    try:
+        await opensearch.delete(index=index, id=paper_id, refresh=True)
+    except NotFoundError as exc:
+        raise PaperNotFound() from exc
+
+
+async def _build_document(embeddings: EmbeddingClient, paper: PaperContent) -> dict[str, Any]:
+    """본문 + 문서 임베딩으로 색인 문서를 만든다 (id는 문서 메타데이터라 본문에서 제외)."""
+    embedding = await embeddings.embed_document(f"{paper.title}\n{paper.abstract}")
+    return {**paper.model_dump(exclude={"id"}), "embedding": embedding}
+```
+
+`app/papers/router.py` — `import uuid` 추가, `get_paper`의 `paper_id: str`을 `paper_id: uuid.UUID`로
+변경하고 service 호출 시 `str(paper_id)` 전달. PUT/DELETE 라우트 추가 (schemas import에 `PaperUpdate` 추가):
+
+```python
+@router.put("/{paper_id}")
+async def update_paper(
+    paper_id: uuid.UUID,
+    payload: PaperUpdate,
+    opensearch: OpenSearchDep,
+    embeddings: EmbeddingsDep,
+    settings: SettingsDep,
+) -> PaperResponse:
+    return await service.update_paper(
+        opensearch, embeddings, settings.papers_index, str(paper_id), payload
+    )
+
+
+@router.delete("/{paper_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_paper(
+    paper_id: uuid.UUID,
+    opensearch: OpenSearchDep,
+    settings: SettingsDep,
+) -> None:
+    await service.delete_paper(opensearch, settings.papers_index, str(paper_id))
+```
+
+- [ ] **Step 5: 테스트 통과 확인**
+
+Run: `uv run pytest tests/ -q`
+Expected: 전체 PASS
+
+- [ ] **Step 6: 통합 테스트 보강** — `test_index_search_and_count_end_to_end` 끝에 추가:
+
+```python
+    # 수정: 임베딩 재계산 후에도 시맨틱 검색이 동작
+    await service.update_paper(
+        opensearch,
+        embeddings,
+        TEST_INDEX,
+        battery.id,
+        PaperUpdate(
+            title="전고체 배터리용 산화물계 고체 전해질",
+            authors=["김철수"],
+            abstract="산화물계 고체 전해질의 이온 전도도를 분석한다",
+        ),
+    )
+    updated = await service.get_paper(opensearch, TEST_INDEX, battery.id)
+    assert "산화물계" in updated.title
+
+    # 삭제: 삭제 후 count가 줄어든다
+    await service.delete_paper(opensearch, TEST_INDEX, battery.id)
+    assert await service.count_papers(opensearch, TEST_INDEX, "전해질+신경망") == 1
+```
+
+(import에 `PaperUpdate` 추가. 기존 어서션과의 순서: 이 블록은 함수 맨 끝에 추가 —
+앞의 검색 어서션들이 삭제 전 상태를 전제로 하기 때문.)
+
+Run: `uv run pytest tests/integration/ -v` (서비스 기동 시 PASS, 아니면 skip)
+
+- [ ] **Step 7: 기존 개발 데이터 삭제 (스펙 §2 ID 정책)**
+
+```bash
+curl -sf -X DELETE http://localhost:9200/papers || echo "papers 인덱스 없음 (OK)"
+```
+
+(운영 `papers` 인덱스의 기존 자동 생성 ID 데이터 제거. 앱 재기동 시 lifespan이 재생성.)
+
+- [ ] **Step 8: 품질 게이트와 커밋**
+
+```bash
+uv run ruff format . && uv run ruff check . && uv run ty check && uv run pytest tests/ -q
+git add app/papers/ tests/papers/ tests/integration/
+git commit -m "feat: UUID v4 기반 논문 ID와 수정/삭제 API 추가"
+```
