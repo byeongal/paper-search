@@ -2764,3 +2764,104 @@ uv run ruff format . && uv run ruff check . && uv run ty check && uv run pytest 
 git add app/papers/ tests/papers/ tests/integration/
 git commit -m "feat: UUID v4 기반 논문 ID와 수정/삭제 API 추가"
 ```
+
+---
+
+### Task 18: 임의 문자열 ID 허용 (스펙 §4 ID 정책 완화, 2026-06-02)
+
+**Files:**
+- Modify: `app/papers/schemas.py`
+- Modify: `app/papers/service.py`
+- Modify: `app/papers/router.py`
+- Test: `tests/papers/test_papers_api.py`
+
+배경: `id`를 UUID로 강제하지 않는다. 사용자는 임의의 비공백 문자열 id를 쓸 수 있고,
+생략하면 기존처럼 서버가 uuid4를 생성한다. 경로 파라미터도 `str`로 되돌린다
+(임의 문자열 id로 만든 문서에 GET/PUT/DELETE가 가능해야 함).
+
+- [ ] **Step 1: 실패하는 테스트 작성** — `tests/papers/test_papers_api.py` 수정:
+
+기존 4개 테스트를 교체한다:
+- `test_add_paper_rejects_malformed_id` 삭제 → 아래 2개로 교체
+- `test_get_paper_malformed_id_returns_422` / `test_update_paper_malformed_id_returns_422` /
+  `test_delete_paper_malformed_id_returns_422` 삭제 → 임의 문자열 id 라운드트립 테스트로 교체
+
+```python
+async def test_add_paper_with_custom_string_id(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": "KR-2026-001234"})
+
+    assert response.status_code == 201
+    assert response.json()["id"] == "KR-2026-001234"
+    assert "KR-2026-001234" in fake_opensearch.documents
+
+
+async def test_add_paper_rejects_blank_id(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": "   "})
+
+    assert response.status_code == 422
+
+
+async def test_custom_string_id_round_trip(client, fake_opensearch, fake_embeddings) -> None:
+    """임의 문자열 id로 생성한 문서를 GET/PUT/DELETE 할 수 있다."""
+    paper_id = "my-paper.v2"
+    await client.post("/papers", json={**PAPER_PAYLOAD, "id": paper_id})
+
+    assert (await client.get(f"/papers/{paper_id}")).status_code == 200
+
+    updated = await client.put(f"/papers/{paper_id}", json=UPDATED_PAYLOAD)
+    assert updated.status_code == 200
+    assert updated.json()["id"] == paper_id
+
+    assert (await client.delete(f"/papers/{paper_id}")).status_code == 204
+    assert (await client.get(f"/papers/{paper_id}")).status_code == 404
+```
+
+기존 `test_add_paper_returns_201_with_paper`의 `uuid.UUID(body["id"]).version == 4`
+어서션은 **유지** (id 생략 시 uuid4 생성은 그대로).
+
+- [ ] **Step 2: 테스트 실패 확인**
+
+Run: `uv run pytest tests/papers/test_papers_api.py -v`
+Expected: 신규 테스트 FAIL (422 — UUID 검증이 아직 살아 있음)
+
+- [ ] **Step 3: 구현**
+
+`app/papers/schemas.py` — `PaperCreate`를 교체 (`import uuid` 제거):
+
+```python
+class PaperCreate(PaperContent):
+    """id는 임의의 비공백 문자열. 생략하면 서버가 UUID v4를 생성한다."""
+
+    id: str | None = None
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _require_text(value)
+```
+
+`app/papers/service.py` — `add_paper`의 id 결정 줄을 교체:
+
+```python
+    paper_id = paper.id if paper.id is not None else str(uuid.uuid4())
+```
+
+(`import uuid`는 uuid4 생성에 여전히 필요 — 유지.)
+
+`app/papers/router.py` — `import uuid` 제거, GET/PUT/DELETE의 `paper_id: uuid.UUID`를
+`paper_id: str`로 되돌리고 `str(paper_id)` 변환을 `paper_id` 직접 전달로 단순화.
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `uv run pytest tests/ -q`
+Expected: 전체 PASS
+
+- [ ] **Step 5: 품질 게이트와 커밋**
+
+```bash
+uv run ruff format . && uv run ruff check . && uv run ty check && uv run pytest tests/ -q
+git add app/papers/schemas.py app/papers/service.py app/papers/router.py tests/papers/test_papers_api.py
+git commit -m "feat: 논문 ID에 임의 문자열 허용 (생략 시 UUID4 생성 유지)"
+```

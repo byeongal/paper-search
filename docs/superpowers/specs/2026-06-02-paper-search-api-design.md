@@ -18,7 +18,7 @@ KIPRIS 검색식 기반 검색, 하이브리드 검색을 제공한다.
 | 개수 제공 | 모든 검색 응답에 `total` 포함 + **별도 count 엔드포인트** |
 | 저장소 | **OpenSearch 단일 저장소** (RDB 미사용, 기존 `app/database.py`는 변경하지 않음) |
 | 데이터 API 범위 | **추가 + 단건 조회 + 수정(PUT) + 삭제(DELETE)** (벌크는 범위 외, 2026-06-02 수정/삭제 편입) |
-| ID 정책 (2026-06-02 추가) | **UUID v4** — 클라이언트가 `id`를 줄 수 있고(UUID 형식 검증), 없으면 서버가 uuid4 생성. 중복 id는 409. 기존 OpenSearch 자동 생성 ID 데이터는 전부 삭제(개발 데이터) |
+| ID 정책 (2026-06-02 추가, 같은 날 완화) | 클라이언트는 **임의의 비공백 문자열** `id`를 줄 수 있고, 없으면 서버가 **UUID v4** 생성. 중복 id는 409. 기존 OpenSearch 자동 생성 ID 데이터는 전부 삭제(개발 데이터) |
 | KIPRIS 연산자 범위 | `*`(AND), `+`(OR), `!`(NOT), `""`(구문), 괄호 그룹핑. `^n`(NEAR), `?`(절단) 미지원 |
 | 검색식 파서 | **직접 작성한 재귀 하강 파서** (라이브러리 미사용) |
 | 하이브리드 방식 | **점수 융합** — BM25(multi_match) + 벡터, OpenSearch `hybrid` 쿼리 + 정규화 파이프라인 |
@@ -67,7 +67,7 @@ app/
 
 | 메서드/경로 | 요청 본문 | 동작 | 응답 |
 |---|---|---|---|
-| `POST /papers` | `{id?, title, authors, abstract}` | 논문 추가 (id 생략 시 UUID4 생성, 중복 시 409) | 201, `{id, title, authors, abstract}` |
+| `POST /papers` | `{id?, title, authors, abstract}` | 논문 추가 (id는 임의 문자열, 생략 시 UUID4 생성, 중복 시 409) | 201, `{id, title, authors, abstract}` |
 | `GET /papers/{paper_id}` | — | 단건 조회 | 200 / 404 |
 | `PUT /papers/{paper_id}` | `{title, authors, abstract}` | 전체 교체 (임베딩 재계산, upsert 아님) | 200 / 404 |
 | `DELETE /papers/{paper_id}` | — | 삭제 | 204 / 404 |
@@ -84,9 +84,12 @@ app/
 - 입력 검증(Pydantic 스키마 경계 검증):
   - `title`, `abstract`, `query`, `expression`: 공백만으로 구성 불가 (strip 후 길이 ≥ 1)
   - `authors`: 최소 1명, 각 항목 공백 불가
-- ID 정책 (2026-06-02 추가):
-  - 문서 ID는 UUID v4. `POST /papers` 본문의 `id`는 선택 — 생략하면 서버가 `uuid4()` 생성
-  - 본문/경로의 id는 Pydantic/FastAPI `UUID` 타입으로 검증 — 형식 오류는 422
+- ID 정책 (2026-06-02 추가, 같은 날 완화):
+  - `POST /papers` 본문의 `id`는 선택 — **임의의 비공백 문자열 허용** (strip 후 길이 ≥ 1).
+    생략하면 서버가 `uuid4()` 문자열을 생성
+  - 경로 파라미터 `paper_id`는 평범한 `str` — 형식 제한 없음
+    (참고: OpenSearch `_id`는 512바이트 제한이 있고, URL 경로 특성상 `/` 포함 id는
+    인코딩 없이 접근 불가 — 별도 검증은 두지 않음, 사용자 결정)
   - OpenSearch `create` API(op_type=create)로 색인해 중복 id를 409로 매핑
   - `PUT`은 전체 교체 — 모든 필드 필수, 제목/초록이 바뀌므로 임베딩 재계산.
     존재하지 않는 id면 404 (upsert 아님 — "수정" 의미론)
