@@ -93,6 +93,7 @@ async def search_hybrid(
     knn_inner: dict[str, Any] = {"vector": embedding, "k": limit}
     if expression is not None:
         filter_query = query_builder.build_query(kipris.parse(expression))
+        # OpenSearch DSL: bool.filter는 배열, knn.filter는 단일 쿼리 객체를 받는다 (의도된 비대칭).
         bm25_query = {"bool": {"must": [bm25_query], "filter": [filter_query]}}
         knn_inner = {**knn_inner, "filter": filter_query}
     body = {
