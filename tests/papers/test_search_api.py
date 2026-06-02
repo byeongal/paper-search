@@ -1,6 +1,8 @@
+from opensearchpy.exceptions import ConnectionError as OpenSearchConnectionError
+
 from app.embeddings import EmbeddingUnavailable
 from app.main import app
-from app.papers.dependencies import get_embeddings
+from app.papers.dependencies import get_embeddings, get_opensearch
 from tests.papers.conftest import EMBEDDING_DIMENSION, SAMPLE_HIT, hits_response
 
 
@@ -132,3 +134,18 @@ async def test_hybrid_search_combines_bm25_and_knn(client, fake_opensearch, fake
             ]
         }
     }
+
+
+async def test_opensearch_down_returns_503(client) -> None:
+    class DownOpenSearch:
+        async def search(self, index: str, body: dict, params: dict | None = None) -> dict:
+            raise OpenSearchConnectionError("N/A", "connection refused", Exception("boom"))
+
+    app.dependency_overrides[get_opensearch] = DownOpenSearch
+    try:
+        response = await client.post("/papers/search/expression", json={"expression": "배터리"})
+    finally:
+        app.dependency_overrides.pop(get_opensearch, None)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "검색 서비스를 일시적으로 사용할 수 없습니다"}
