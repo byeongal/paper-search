@@ -22,12 +22,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     opensearch = create_opensearch_client(settings.opensearch_url)
     http_client = httpx.AsyncClient(base_url=settings.embedding_base_url, timeout=EMBEDDING_TIMEOUT_SECONDS)
-    app.state.opensearch = opensearch
-    app.state.embeddings = EmbeddingClient(http_client=http_client, model=settings.embedding_model)
-    await ensure_search_resources(opensearch, settings.papers_index, settings.embedding_dimension)
-    yield
-    await opensearch.close()
-    await http_client.aclose()
+    try:
+        app.state.opensearch = opensearch
+        app.state.embeddings = EmbeddingClient(http_client=http_client, model=settings.embedding_model)
+        await ensure_search_resources(opensearch, settings.papers_index, settings.embedding_dimension)
+        yield
+    finally:
+        await opensearch.close()
+        await http_client.aclose()
 
 
 def create_app() -> FastAPI:
