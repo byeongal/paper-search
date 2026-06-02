@@ -34,3 +34,39 @@ services:
       - 0.0.0.0
       - --port
       - "8000"
+
+  opensearch:
+    build: docker/opensearch
+    container_name: opensearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"  # 로컬 개발용 — 운영 배포 시 보안 활성화 필요
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build: .
+    container_name: paper-search-api
+    restart: unless-stopped
+    environment:
+      OPENSEARCH_URL: http://opensearch:9200
+      EMBEDDING_BASE_URL: http://embedding:8000
+    ports:
+      - "8080:8000"  # 호스트 8000은 vLLM이 사용하므로 8080으로 노출
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      embedding:
+        condition: service_started
+
+volumes:
+  opensearch-data:
