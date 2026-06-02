@@ -108,3 +108,27 @@ async def test_semantic_search_embedding_down_returns_503(client, fake_opensearc
 
     assert response.status_code == 503
     assert response.json() == {"detail": "임베딩 서비스를 일시적으로 사용할 수 없습니다"}
+
+
+async def test_hybrid_search_combines_bm25_and_knn(client, fake_opensearch, fake_embeddings) -> None:
+    fake_opensearch.search_response = hits_response(3, [SAMPLE_HIT])
+
+    response = await client.post("/papers/search/hybrid", json={"query": "고체 전해질 배터리", "limit": 2})
+
+    assert response.status_code == 200
+    assert response.json()["total"] == 3
+    search = fake_opensearch.last_search
+    assert search["params"] == {"search_pipeline": "papers-hybrid"}
+    assert search["body"]["query"] == {
+        "hybrid": {
+            "queries": [
+                {
+                    "multi_match": {
+                        "query": "고체 전해질 배터리",
+                        "fields": ["title", "abstract"],
+                    }
+                },
+                {"knn": {"embedding": {"vector": [0.2] * EMBEDDING_DIMENSION, "k": 2}}},
+            ]
+        }
+    }

@@ -6,6 +6,7 @@ from opensearchpy.exceptions import NotFoundError
 from app.embeddings import EmbeddingClient
 from app.papers import kipris, query_builder
 from app.papers.exceptions import PaperNotFound
+from app.papers.index import HYBRID_PIPELINE_ID
 from app.papers.schemas import PaperCreate, PaperResponse, PaperSearchResult, SearchResponse
 
 
@@ -69,6 +70,32 @@ async def search_semantic(
         "query": {"knn": {"embedding": {"vector": embedding, "k": limit}}},
     }
     response = await opensearch.search(index=index, body=body)
+    return _to_search_response(response)
+
+
+async def search_hybrid(
+    opensearch: AsyncOpenSearch,
+    embeddings: EmbeddingClient,
+    index: str,
+    query: str,
+    limit: int,
+) -> SearchResponse:
+    """BM25(multi_match)와 벡터 점수를 정규화 파이프라인으로 융합해 검색한다."""
+    embedding = await embeddings.embed_query(query)
+    body = {
+        "size": limit,
+        "_source": _SOURCE_WITHOUT_EMBEDDING,
+        "track_total_hits": True,
+        "query": {
+            "hybrid": {
+                "queries": [
+                    {"multi_match": {"query": query, "fields": list(query_builder.SEARCH_FIELDS)}},
+                    {"knn": {"embedding": {"vector": embedding, "k": limit}}},
+                ]
+            }
+        },
+    }
+    response = await opensearch.search(index=index, body=body, params={"search_pipeline": HYBRID_PIPELINE_ID})
     return _to_search_response(response)
 
 

@@ -6,6 +6,7 @@ from app.papers.schemas import (
     CountRequest,
     CountResponse,
     ExpressionSearchRequest,
+    HybridSearchRequest,
     PaperCreate,
     PaperResponse,
     SearchResponse,
@@ -52,6 +53,16 @@ async def search_semantic(
     settings: SettingsDep,
 ) -> SearchResponse:
     return await service.search_semantic(opensearch, embeddings, settings.papers_index, payload.query, payload.limit)
+
+
+@router.post("/search/hybrid")
+async def search_hybrid(
+    payload: HybridSearchRequest,
+    opensearch: OpenSearchDep,
+    embeddings: EmbeddingsDep,
+    settings: SettingsDep,
+) -> SearchResponse:
+    return await service.search_hybrid(opensearch, embeddings, settings.papers_index, payload.query, payload.limit)
 
 
 @router.post("/count")
