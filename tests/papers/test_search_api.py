@@ -1,4 +1,7 @@
-from tests.papers.conftest import SAMPLE_HIT, hits_response
+from app.embeddings import EmbeddingUnavailable
+from app.main import app
+from app.papers.dependencies import get_embeddings
+from tests.papers.conftest import EMBEDDING_DIMENSION, SAMPLE_HIT, hits_response
 
 
 async def test_expression_search_returns_total_and_papers(client, fake_opensearch) -> None:
@@ -72,3 +75,36 @@ async def test_count_invalid_expression_returns_400(client, fake_opensearch) -> 
     response = await client.post("/papers/count", json={"expression": "자동차^2각도"})
 
     assert response.status_code == 400
+
+
+async def test_semantic_search_uses_query_embedding(client, fake_opensearch, fake_embeddings) -> None:
+    fake_opensearch.search_response = hits_response(1, [SAMPLE_HIT])
+
+    response = await client.post("/papers/search/semantic", json={"query": "고체 전해질 이차전지", "limit": 3})
+
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
+    body = fake_opensearch.last_search["body"]
+    assert body["size"] == 3
+    assert body["query"] == {"knn": {"embedding": {"vector": [0.2] * EMBEDDING_DIMENSION, "k": 3}}}
+
+
+async def test_semantic_search_rejects_blank_query(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers/search/semantic", json={"query": "   "})
+
+    assert response.status_code == 422
+
+
+async def test_semantic_search_embedding_down_returns_503(client, fake_opensearch) -> None:
+    class DownEmbeddingClient:
+        async def embed_query(self, text: str) -> list[float]:
+            raise EmbeddingUnavailable()
+
+    app.dependency_overrides[get_embeddings] = DownEmbeddingClient
+    try:
+        response = await client.post("/papers/search/semantic", json={"query": "이차전지"})
+    finally:
+        app.dependency_overrides.pop(get_embeddings, None)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "임베딩 서비스를 일시적으로 사용할 수 없습니다"}

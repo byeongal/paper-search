@@ -54,6 +54,24 @@ async def count_papers(opensearch: AsyncOpenSearch, index: str, expression: str)
     return response["count"]
 
 
+async def search_semantic(
+    opensearch: AsyncOpenSearch,
+    embeddings: EmbeddingClient,
+    index: str,
+    query: str,
+    limit: int,
+) -> SearchResponse:
+    """발명 내용을 임베딩하여 kNN 벡터 검색한다. total은 상위 k개 기준이다."""
+    embedding = await embeddings.embed_query(query)
+    body = {
+        "size": limit,
+        "_source": _SOURCE_WITHOUT_EMBEDDING,
+        "query": {"knn": {"embedding": {"vector": embedding, "k": limit}}},
+    }
+    response = await opensearch.search(index=index, body=body)
+    return _to_search_response(response)
+
+
 def _to_search_response(response: dict) -> SearchResponse:
     hits = response["hits"]
     papers = [PaperSearchResult(id=hit["_id"], score=hit["_score"], **hit["_source"]) for hit in hits["hits"]]
