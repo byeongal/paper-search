@@ -52,6 +52,11 @@ async def search_semantic(
     embeddings: EmbeddingsDep,
     settings: SettingsDep,
 ) -> SearchResponse:
+    """발명 내용과 의미가 유사한 논문을 벡터 검색한다.
+
+    주의: 이 응답의 `total`은 kNN 상위 k개(limit) 기준이다. 조건에 맞는 전체 논문
+    개수가 필요하면 검색식 검색(`/papers/search/expression`) 또는 `/papers/count`를 사용할 것.
+    """
     return await service.search_semantic(opensearch, embeddings, settings.papers_index, payload.query, payload.limit)
 
 
