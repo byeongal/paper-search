@@ -23,7 +23,7 @@ async def add_paper(
     paper: PaperCreate,
 ) -> PaperResponse:
     """논문을 임베딩과 함께 색인한다. id가 없으면 UUID v4를 생성하고, 중복이면 409."""
-    paper_id = str(paper.id) if paper.id is not None else str(uuid.uuid4())
+    paper_id = paper.id if paper.id is not None else str(uuid.uuid4())
     document = await _build_document(embeddings, paper)
     try:
         await opensearch.create(index=index, id=paper_id, body=document, refresh=True)

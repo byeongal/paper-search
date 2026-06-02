@@ -1,5 +1,3 @@
-import uuid
-
 from fastapi import APIRouter, status
 
 from app.papers import service
@@ -32,31 +30,31 @@ async def add_paper(
 
 @router.get("/{paper_id}")
 async def get_paper(
-    paper_id: uuid.UUID,
+    paper_id: str,
     opensearch: OpenSearchDep,
     settings: SettingsDep,
 ) -> PaperResponse:
-    return await service.get_paper(opensearch, settings.papers_index, str(paper_id))
+    return await service.get_paper(opensearch, settings.papers_index, paper_id)
 
 
 @router.put("/{paper_id}")
 async def update_paper(
-    paper_id: uuid.UUID,
+    paper_id: str,
     payload: PaperUpdate,
     opensearch: OpenSearchDep,
     embeddings: EmbeddingsDep,
     settings: SettingsDep,
 ) -> PaperResponse:
-    return await service.update_paper(opensearch, embeddings, settings.papers_index, str(paper_id), payload)
+    return await service.update_paper(opensearch, embeddings, settings.papers_index, paper_id, payload)
 
 
 @router.delete("/{paper_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_paper(
-    paper_id: uuid.UUID,
+    paper_id: str,
     opensearch: OpenSearchDep,
     settings: SettingsDep,
 ) -> None:
-    await service.delete_paper(opensearch, settings.papers_index, str(paper_id))
+    await service.delete_paper(opensearch, settings.papers_index, paper_id)
 
 
 @router.post("/search/expression")

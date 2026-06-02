@@ -79,14 +79,16 @@ async def test_add_paper_with_duplicate_id_returns_409(client, fake_opensearch, 
     assert response.json() == {"detail": "이미 존재하는 논문 ID입니다"}
 
 
-async def test_add_paper_rejects_malformed_id(client, fake_opensearch, fake_embeddings) -> None:
-    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": "not-a-uuid"})
+async def test_add_paper_with_custom_string_id(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": "KR-2026-001234"})
 
-    assert response.status_code == 422
+    assert response.status_code == 201
+    assert response.json()["id"] == "KR-2026-001234"
+    assert "KR-2026-001234" in fake_opensearch.documents
 
 
-async def test_get_paper_malformed_id_returns_422(client, fake_opensearch) -> None:
-    response = await client.get("/papers/not-a-uuid")
+async def test_add_paper_rejects_blank_id(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "id": "   "})
 
     assert response.status_code == 422
 
@@ -142,13 +144,16 @@ async def test_delete_unknown_paper_returns_404(client, fake_opensearch) -> None
     assert response.status_code == 404
 
 
-async def test_update_paper_malformed_id_returns_422(client, fake_opensearch, fake_embeddings) -> None:
-    response = await client.put("/papers/not-a-uuid", json=UPDATED_PAYLOAD)
+async def test_custom_string_id_round_trip(client, fake_opensearch, fake_embeddings) -> None:
+    """임의 문자열 id로 생성한 문서를 GET/PUT/DELETE 할 수 있다."""
+    paper_id = "my-paper.v2"
+    await client.post("/papers", json={**PAPER_PAYLOAD, "id": paper_id})
 
-    assert response.status_code == 422
+    assert (await client.get(f"/papers/{paper_id}")).status_code == 200
 
+    updated = await client.put(f"/papers/{paper_id}", json=UPDATED_PAYLOAD)
+    assert updated.status_code == 200
+    assert updated.json()["id"] == paper_id
 
-async def test_delete_paper_malformed_id_returns_422(client, fake_opensearch) -> None:
-    response = await client.delete("/papers/not-a-uuid")
-
-    assert response.status_code == 422
+    assert (await client.delete(f"/papers/{paper_id}")).status_code == 204
+    assert (await client.get(f"/papers/{paper_id}")).status_code == 404

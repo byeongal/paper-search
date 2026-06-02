@@ -1,5 +1,3 @@
-import uuid
-
 from pydantic import Field, field_validator
 
 from app.models import CustomModel
@@ -36,9 +34,16 @@ class PaperContent(CustomModel):
 
 
 class PaperCreate(PaperContent):
-    """id를 생략하면 서버가 UUID v4를 생성한다."""
+    """id는 임의의 비공백 문자열. 생략하면 서버가 UUID v4를 생성한다."""
 
-    id: uuid.UUID | None = None
+    id: str | None = None
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _require_text(value)
 
 
 class PaperUpdate(PaperContent):
