@@ -4,7 +4,7 @@ from typing import Any
 
 
 HYBRID_PIPELINE_ID = "papers-hybrid"
-HYBRID_PIPELINE_BODY = {
+HYBRID_PIPELINE_BODY: dict[str, Any] = {
     "description": "papers 하이브리드 검색 점수 정규화 (min_max + 가중 산술 평균)",
     "phase_results_processors": [
         {
