@@ -28,8 +28,10 @@ services:
       - '{"is_matryoshka": true, "architectures": ["VoyageQwen3BidirectionalEmbedModel"]}'
       - --runner
       - pooling
+      # 모델 가중치가 bfloat16 — float16으로 캐스팅하면 긴 입력에서 활성값이
+      # fp16 범위(최대 65,504)를 넘쳐 NaN 임베딩이 생긴다 (2026-06-02 버그).
       - --dtype
-      - float16
+      - bfloat16
       - --host
       - 0.0.0.0
       - --port
@@ -61,7 +63,7 @@ services:
       OPENSEARCH_URL: http://opensearch:9200
       EMBEDDING_BASE_URL: http://embedding:8000
     ports:
-      - "8080:8000"  # 호스트 8000은 vLLM이 사용하므로 8080으로 노출
+      - "18000:8000"  # 호스트 8000은 vLLM이 사용하므로 18000으로 노출
     depends_on:
       opensearch:
         condition: service_healthy

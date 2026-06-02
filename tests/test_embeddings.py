@@ -54,6 +54,18 @@ async def test_server_error_raises_embedding_unavailable() -> None:
         await make_client(handler).embed_query("아무거나")
 
 
+async def test_http_error_logs_response_body(caplog: pytest.LogCaptureFixture) -> None:
+    """vLLM이 4xx로 거부한 사유(응답 본문)가 서버 로그에 남아야 진단할 수 있다."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "Out of range float values are not JSON compliant: nan"}})
+
+    with caplog.at_level("ERROR", logger="app.embeddings"), pytest.raises(EmbeddingUnavailable):
+        await make_client(handler).embed_query("아무거나")
+
+    assert "not JSON compliant: nan" in caplog.text
+
+
 async def test_connection_error_raises_embedding_unavailable() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")

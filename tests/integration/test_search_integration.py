@@ -26,6 +26,42 @@ NEURAL_PAPER = PaperCreate(
     authors=["이영희"],
     abstract="프루닝과 양자화를 이용한 신경망 압축 방법을 제안한다",
 )
+# 회귀 케이스 (2026-06-02): bf16 모델을 fp16으로 서빙하면 긴 초록에서 활성값
+# 오버플로로 NaN 임베딩이 생겨 색인이 400으로 실패했다. 실제 실패했던 문서 기반.
+LONG_ABSTRACT_PAPER = PaperCreate(
+    title=(
+        "20·30대 여성의 체형 과대인식에 따른 체중조절행위, 삶의 질, 식행동 및 영양소 섭취상태: "
+        "2010-2011년 국민건강영양조사 자료 이용"
+    ),
+    authors=["박슬기", "현태선", "이홍미"],
+    abstract=(
+        "Objectives: This study was performed to investigate the effects of overestimation of "
+        "their own body shape on weight control behaviors, mental condition, physical activity, "
+        "dietary behavior, health-related quality of life, and nutritional status among young "
+        "Korean females.\n\nMethods: A total of 1,514 women aged 20-39 years who are not pregnant "
+        "and lactating among those who participated in the Fifth Korea National Health and "
+        "Nutrition Examination Survey (2010~2011), were analyzed and grouped into underestimation "
+        "(n=120), normal estimation (NE, n=840), and overestimation (OE, n=554), based on their "
+        "body perception compared to actual percent ideal body weights. Variables were compared "
+        "between OE group and NE group.\n\nResults: The subjects in OE group were significantly "
+        "younger (29.5 vs. 30.5 years, respectively p<0.05) and had lower body mass index "
+        "(20.9 vs. 22.2 respectively, p<0.01), health-related quality of life measured by EQ-5D "
+        "(EuroQol-5 Dimension)(0.97 vs. 0.98 respectively, p<0.05), nutrition adequacy ratio "
+        "(NAR) of protein (0.91 vs. 0.93 respectively, p<0.05), phosphorous (0.93 vs. 0.96 "
+        "respectively, p<0.05), and iron (0.70 vs. 0.75 respectively, p<0.01), and index of "
+        "nutrition quality (INQ) of iron (0.84 vs. 0.89 respectively, p<0.05) compared to those "
+        "in the NE group. The results of logistic regression showed that unmarried status "
+        "(OR 1.32; 1.01~1.72) and severely underweight/underweight status (OR 1.94; 1.01~3.75)/"
+        "(OR 1.81; 1.34~2.45) were significantly related to the probability of overestimation by "
+        "the subjects. Significantly more women in OE group practiced fasting, skipping meals, "
+        "and taking prescribed pills to lose body weights and had skipped breakfast compared to "
+        "those in the NE group.\n\nConclusions: The results of this study suggested that the "
+        "Korean young women's distorted perception of own body shape may be associated with "
+        "undesirable weight control behavior, low quality of life, and lower nutritional status. "
+        "Therefore, nutrition education for this group should include information on correct "
+        "body shape perception and its importance."
+    ),
+)
 
 
 @pytest.fixture
@@ -111,3 +147,9 @@ async def test_index_search_and_count_end_to_end(opensearch: AsyncOpenSearch, em
     # 삭제: 삭제 후 count가 줄어든다
     await service.delete_paper(opensearch, TEST_INDEX, battery.id)
     assert await service.count_papers(opensearch, TEST_INDEX, "전해질+신경망") == 1
+
+    # 긴 초록 회귀 케이스: NaN 임베딩 없이 색인되어야 한다 (fp16 dtype 버그 회귀 방지).
+    # 주의: Nori 분석상 이 논문 제목("삶의 질")이 "전해질" 검색과 부분 일치하므로
+    # 위의 count 어서션들 뒤에 추가해야 한다.
+    long_paper = await service.add_paper(opensearch, embeddings, TEST_INDEX, LONG_ABSTRACT_PAPER)
+    assert (await service.get_paper(opensearch, TEST_INDEX, long_paper.id)).id == long_paper.id

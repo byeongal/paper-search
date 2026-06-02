@@ -41,6 +41,10 @@ class EmbeddingClient:
         try:
             response = await self._http_client.post("/v1/embeddings", json={"model": self._model, "input": [text]})
             response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            # 거부 사유(예: NaN 임베딩)는 응답 본문에만 있으므로 함께 남긴다.
+            logger.error("임베딩 서비스 호출 실패: %s — 응답: %s", exc, exc.response.text[:500])
+            raise EmbeddingUnavailable() from exc
         except httpx.HTTPError as exc:
             logger.error("임베딩 서비스 호출 실패: %s", exc)
             raise EmbeddingUnavailable() from exc
