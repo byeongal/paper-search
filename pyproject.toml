@@ -1,0 +1,77 @@
+[project]
+name = "paper-search"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi[standard]>=0.136.3",
+    "opensearch-py[async]>=3.2.0",
+    "pydantic-settings>=2.14.1",
+    "sqlalchemy>=2.0.50",
+]
+
+[dependency-groups]
+dev = [
+    "bandit>=1.9.4",
+    "complexipy>=5.5.0",
+    "pip-audit>=2.10.0",
+    "pytest>=9.0.3",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.15.15",
+    "ty>=0.0.40",
+]
+
+# pytest: https://docs.pytest.org / pytest-asyncio
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = ["integration: 실제 OpenSearch와 임베딩 서비스가 필요한 테스트"]
+
+# Ruff: https://docs.astral.sh/ruff/configuration/
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+# 다운로드된 임베딩 모델 코드(외부 소스)는 린트 대상이 아니다.
+extend-exclude = ["models"]
+
+[tool.ruff.lint]
+ignore = ["E501"]
+select = ["E", "W", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["E402", "F401", "F403", "F811"]
+"tests/**" = ["S101"]
+
+[tool.ruff.lint.isort]
+lines-after-imports = 2
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+
+# complexipy: https://github.com/rohaquinlop/complexipy?tab=readme-ov-file#configuration
+[tool.complexipy]
+paths = ["app", "tests"]
+max-complexity-allowed = 10
+snapshot-create = false
+snapshot-ignore = false
+quiet = false
+ignore-complexity = false
+failed = false
+color = "auto"
+sort = "asc"
+exclude = ["models"]
+check-script = false
+output-format = ["json"]
+output = "complexipy-results.json"
+
+# ty: https://docs.astral.sh/ty/
+[tool.ty.src]
+# 다운로드된 임베딩 모델 코드(외부 소스)는 타입 검사 대상이 아니다.
+exclude = ["models"]
