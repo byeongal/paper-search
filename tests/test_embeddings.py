@@ -60,3 +60,11 @@ async def test_connection_error_raises_embedding_unavailable() -> None:
 
     with pytest.raises(EmbeddingUnavailable):
         await make_client(handler).embed_document("아무거나")
+
+
+async def test_malformed_response_raises_embedding_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": []})
+
+    with pytest.raises(EmbeddingUnavailable):
+        await make_client(handler).embed_query("아무거나")

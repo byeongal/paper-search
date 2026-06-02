@@ -44,4 +44,8 @@ class EmbeddingClient:
         except httpx.HTTPError as exc:
             logger.error("임베딩 서비스 호출 실패: %s", exc)
             raise EmbeddingUnavailable() from exc
-        return response.json()["data"][0]["embedding"]
+        try:
+            return response.json()["data"][0]["embedding"]
+        except (KeyError, IndexError, ValueError) as exc:
+            logger.error("임베딩 응답 파싱 실패: %s", exc)
+            raise EmbeddingUnavailable() from exc
