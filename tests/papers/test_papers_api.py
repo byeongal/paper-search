@@ -140,3 +140,15 @@ async def test_delete_unknown_paper_returns_404(client, fake_opensearch) -> None
     response = await client.delete(f"/papers/{uuid.uuid4()}")
 
     assert response.status_code == 404
+
+
+async def test_update_paper_malformed_id_returns_422(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.put("/papers/not-a-uuid", json=UPDATED_PAYLOAD)
+
+    assert response.status_code == 422
+
+
+async def test_delete_paper_malformed_id_returns_422(client, fake_opensearch) -> None:
+    response = await client.delete("/papers/not-a-uuid")
+
+    assert response.status_code == 422
