@@ -1,0 +1,62 @@
+import json
+from collections.abc import Callable
+
+import httpx
+import pytest
+
+from app.embeddings import DOCUMENT_PROMPT, QUERY_PROMPT, EmbeddingClient, EmbeddingUnavailable
+
+
+def make_client(handler: Callable[[httpx.Request], httpx.Response]) -> EmbeddingClient:
+    transport = httpx.MockTransport(handler)
+    http_client = httpx.AsyncClient(transport=transport, base_url="http://embedding.test")
+    return EmbeddingClient(http_client=http_client, model="voyage-4-nano")
+
+
+def embedding_response(vector: list[float]) -> httpx.Response:
+    return httpx.Response(200, json={"data": [{"embedding": vector}]})
+
+
+async def test_embed_document_prepends_document_prompt() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["path"] = request.url.path
+        captured["json"] = json.loads(request.content)
+        return embedding_response([0.1, 0.2])
+
+    result = await make_client(handler).embed_document("전고체 배터리 초록")
+
+    assert result == [0.1, 0.2]
+    assert captured["path"] == "/v1/embeddings"
+    assert captured["json"]["model"] == "voyage-4-nano"
+    assert captured["json"]["input"] == [DOCUMENT_PROMPT + "전고체 배터리 초록"]
+
+
+async def test_embed_query_prepends_query_prompt() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["json"] = json.loads(request.content)
+        return embedding_response([0.3])
+
+    result = await make_client(handler).embed_query("고체 전해질 이차전지")
+
+    assert result == [0.3]
+    assert captured["json"]["input"] == [QUERY_PROMPT + "고체 전해질 이차전지"]
+
+
+async def test_server_error_raises_embedding_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    with pytest.raises(EmbeddingUnavailable):
+        await make_client(handler).embed_query("아무거나")
+
+
+async def test_connection_error_raises_embedding_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    with pytest.raises(EmbeddingUnavailable):
+        await make_client(handler).embed_document("아무거나")
