@@ -18,6 +18,7 @@ class TestTokenize:
             kipris.TokenType.AND,
             kipris.TokenType.WORD,
         ]
+        assert tokens[1].position == 4  # '*' 연산자 위치
         assert tokens[2].position == 5  # '케이스'는 5번째 문자에서 시작
 
     def test_whitespace_is_skipped(self) -> None:
@@ -59,3 +60,15 @@ class TestTokenize:
     def test_empty_phrase(self) -> None:
         with pytest.raises(InvalidSearchExpression, match="빈 구문"):
             kipris.tokenize('""')
+
+    def test_empty_input_returns_no_tokens(self) -> None:
+        assert kipris.tokenize("") == []
+
+    def test_whitespace_only_phrase_is_rejected(self) -> None:
+        with pytest.raises(InvalidSearchExpression, match="빈 구문"):
+            kipris.tokenize('"   "')
+
+    def test_phrase_position_after_offset(self) -> None:
+        tokens = kipris.tokenize('자동차*"데이터 신호"')
+
+        assert tokens[2] == kipris.Token(kipris.TokenType.PHRASE, "데이터 신호", 5)

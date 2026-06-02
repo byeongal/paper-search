@@ -44,7 +44,7 @@ _SYMBOL_TOKENS = {
     ")": TokenType.RPAREN,
 }
 _UNSUPPORTED_OPERATORS = {"^": "NEAR(^)", "?": "절단(?)"}
-_WORD_BREAKERS = set('*+!()"^?')
+_WORD_BREAKERS = frozenset('*+!()"^?')
 
 
 def tokenize(expression: str) -> list[Token]:
@@ -73,6 +73,7 @@ def _read_phrase(expression: str, start: int, tokens: list[Token]) -> int:
     end = expression.find('"', start + 1)
     if end == -1:
         raise InvalidSearchExpression(f"{start + 1}번째 문자: 닫는 따옴표가 없습니다")
+    # 구문 앞뒤 공백은 검색 의미가 없으므로 제거한다 (분석기가 어차피 공백을 무시함).
     text = expression[start + 1 : end].strip()
     if not text:
         raise InvalidSearchExpression(f"{start + 1}번째 문자: 빈 구문은 검색할 수 없습니다")
@@ -80,9 +81,13 @@ def _read_phrase(expression: str, start: int, tokens: list[Token]) -> int:
     return end + 1
 
 
+def _is_word_char(char: str) -> bool:
+    return not char.isspace() and char not in _WORD_BREAKERS
+
+
 def _read_word(expression: str, start: int, tokens: list[Token]) -> int:
     end = start
-    while end < len(expression) and not expression[end].isspace() and expression[end] not in _WORD_BREAKERS:
+    while end < len(expression) and _is_word_char(expression[end]):
         end += 1
     tokens.append(Token(TokenType.WORD, expression[start:end], start + 1))
     return end
