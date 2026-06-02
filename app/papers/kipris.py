@@ -125,16 +125,15 @@ def parse(expression: str) -> Node:
     tokens = tokenize(expression)
     if not tokens:
         raise InvalidSearchExpression("검색식이 비어 있습니다")
-    return _Parser(tokens, end_position=len(expression) + 1).parse()
+    return _Parser(tokens).parse()
 
 
 class _Parser:
     """토큰 목록을 소비하는 재귀 하강 파서."""
 
-    def __init__(self, tokens: list[Token], end_position: int) -> None:
+    def __init__(self, tokens: list[Token]) -> None:
         self._tokens = tokens
         self._index = 0
-        self._end_position = end_position
 
     def parse(self) -> Node:
         node = self._parse_or()
@@ -174,7 +173,7 @@ class _Parser:
     def _parse_primary(self) -> Node:
         token = self._current()
         if token is None:
-            raise InvalidSearchExpression(f"{self._end_position}번째 문자: 키워드가 와야 합니다")
+            raise InvalidSearchExpression("검색식이 키워드 없이 끝났습니다. 연산자 뒤에는 키워드가 와야 합니다")
         if token.type is TokenType.WORD:
             self._advance()
             return Term(token.value)
@@ -206,4 +205,5 @@ class _Parser:
 
     def _next_position(self) -> int:
         token = self._current()
-        return self._end_position if token is None else token.position
+        # 토큰이 없으면 _parse_operand가 즉시 에러를 내므로 이 반환값은 사용되지 않는다.
+        return 0 if token is None else token.position

@@ -140,3 +140,15 @@ class TestParse:
     def test_error_message_contains_position(self) -> None:
         with pytest.raises(InvalidSearchExpression, match="5번째 문자"):
             kipris.parse("자동차*(차량")  # 5번째 문자의 여는 괄호가 닫히지 않음
+
+    def test_empty_parens_are_rejected(self) -> None:
+        with pytest.raises(InvalidSearchExpression, match="예상하지 못한"):
+            kipris.parse("()")
+
+    def test_lone_operator_is_rejected(self) -> None:
+        with pytest.raises(InvalidSearchExpression, match="예상하지 못한"):
+            kipris.parse("+")
+
+    def test_all_not_inside_parens_is_rejected(self) -> None:
+        with pytest.raises(InvalidSearchExpression, match="포함할 키워드"):
+            kipris.parse("자동차*!(!엔진*!모터)")
