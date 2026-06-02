@@ -66,7 +66,20 @@ class SemanticSearchRequest(_TextSearchRequest):
 
 
 class HybridSearchRequest(_TextSearchRequest):
-    """BM25 + 벡터 점수 융합 검색 요청."""
+    """BM25 + 벡터 점수 융합 검색 요청.
+
+    expression이 주어지면 검색식 조건을 만족하는 논문만을 대상으로 랭킹한다
+    (필터 — 점수에는 영향 없음).
+    """
+
+    expression: str | None = None
+
+    @field_validator("expression")
+    @classmethod
+    def validate_optional_expression(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _require_text(value)
 
 
 class _ExpressionRequest(CustomModel):

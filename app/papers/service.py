@@ -1,5 +1,7 @@
 """논문 색인/조회/검색 로직."""
 
+from typing import Any
+
 from opensearchpy import AsyncOpenSearch
 from opensearchpy.exceptions import NotFoundError
 
@@ -79,21 +81,25 @@ async def search_hybrid(
     index: str,
     query: str,
     limit: int,
+    expression: str | None = None,
 ) -> SearchResponse:
-    """BM25(multi_match)와 벡터 점수를 정규화 파이프라인으로 융합해 검색한다."""
+    """BM25(multi_match)와 벡터 점수를 정규화 파이프라인으로 융합해 검색한다.
+
+    expression이 주어지면 검색식 조건을 양쪽 서브쿼리의 필터로 적용한다
+    (점수 영향 없음 — 스펙 §7.1).
+    """
     embedding = await embeddings.embed_query(query)
+    bm25_query: dict[str, Any] = {"multi_match": {"query": query, "fields": list(query_builder.SEARCH_FIELDS)}}
+    knn_inner: dict[str, Any] = {"vector": embedding, "k": limit}
+    if expression is not None:
+        filter_query = query_builder.build_query(kipris.parse(expression))
+        bm25_query = {"bool": {"must": [bm25_query], "filter": [filter_query]}}
+        knn_inner = {**knn_inner, "filter": filter_query}
     body = {
         "size": limit,
         "_source": _SOURCE_WITHOUT_EMBEDDING,
         "track_total_hits": True,
-        "query": {
-            "hybrid": {
-                "queries": [
-                    {"multi_match": {"query": query, "fields": list(query_builder.SEARCH_FIELDS)}},
-                    {"knn": {"embedding": {"vector": embedding, "k": limit}}},
-                ]
-            }
-        },
+        "query": {"hybrid": {"queries": [bm25_query, {"knn": {"embedding": knn_inner}}]}},
     }
     response = await opensearch.search(index=index, body=body, params={"search_pipeline": HYBRID_PIPELINE_ID})
     return _to_search_response(response)

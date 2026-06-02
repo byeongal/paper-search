@@ -67,7 +67,14 @@ async def search_hybrid(
     embeddings: EmbeddingsDep,
     settings: SettingsDep,
 ) -> SearchResponse:
-    return await service.search_hybrid(opensearch, embeddings, settings.papers_index, payload.query, payload.limit)
+    return await service.search_hybrid(
+        opensearch,
+        embeddings,
+        settings.papers_index,
+        payload.query,
+        payload.limit,
+        expression=payload.expression,
+    )
 
 
 @router.post("/count")

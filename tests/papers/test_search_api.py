@@ -136,6 +136,58 @@ async def test_hybrid_search_combines_bm25_and_knn(client, fake_opensearch, fake
     }
 
 
+async def test_hybrid_search_with_expression_filters_both_subqueries(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post(
+        "/papers/search/hybrid",
+        json={"query": "고체 전해질 배터리", "expression": "배터리*!엔진", "limit": 2},
+    )
+
+    assert response.status_code == 200
+    expected_filter = {
+        "bool": {
+            "must": [{"multi_match": {"query": "배터리", "fields": ["title", "abstract"]}}],
+            "must_not": [{"multi_match": {"query": "엔진", "fields": ["title", "abstract"]}}],
+        }
+    }
+    queries = fake_opensearch.last_search["body"]["query"]["hybrid"]["queries"]
+    assert queries[0] == {
+        "bool": {
+            "must": [
+                {
+                    "multi_match": {
+                        "query": "고체 전해질 배터리",
+                        "fields": ["title", "abstract"],
+                    }
+                }
+            ],
+            "filter": [expected_filter],
+        }
+    }
+    assert queries[1] == {
+        "knn": {
+            "embedding": {
+                "vector": [0.2] * EMBEDDING_DIMENSION,
+                "k": 2,
+                "filter": expected_filter,
+            }
+        }
+    }
+
+
+async def test_hybrid_search_without_expression_keeps_plain_queries(client, fake_opensearch, fake_embeddings) -> None:
+    await client.post("/papers/search/hybrid", json={"query": "고체 전해질 배터리", "limit": 2})
+
+    queries = fake_opensearch.last_search["body"]["query"]["hybrid"]["queries"]
+    assert queries[0] == {"multi_match": {"query": "고체 전해질 배터리", "fields": ["title", "abstract"]}}
+    assert "filter" not in queries[1]["knn"]["embedding"]
+
+
+async def test_hybrid_search_invalid_expression_returns_400(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers/search/hybrid", json={"query": "배터리", "expression": "!엔진"})
+
+    assert response.status_code == 400
+
+
 async def test_opensearch_down_returns_503(client) -> None:
     class DownOpenSearch:
         async def search(self, index: str, body: dict, params: dict | None = None) -> dict:

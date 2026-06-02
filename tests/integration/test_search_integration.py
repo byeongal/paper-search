@@ -85,3 +85,10 @@ async def test_index_search_and_count_end_to_end(opensearch: AsyncOpenSearch, em
     # 하이브리드 검색: 정규화 파이프라인 경유
     hybrid_result = await service.search_hybrid(opensearch, embeddings, TEST_INDEX, "고체 전해질 배터리", limit=2)
     assert hybrid_result.papers[0].id == battery.id
+
+    # 하이브리드 + 검색식 필터: 전해질 조건으로 모수를 좁히면 배터리 논문만 잡힌다
+    filtered_hybrid = await service.search_hybrid(
+        opensearch, embeddings, TEST_INDEX, "모델 경량화", limit=2, expression="전해질*!신경망"
+    )
+    assert filtered_hybrid.total == 1
+    assert filtered_hybrid.papers[0].id == battery.id
