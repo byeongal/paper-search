@@ -76,10 +76,16 @@ app/
 | `POST /papers/search/hybrid` | `{query, expression?, limit=10}` | BM25 + 벡터 점수 융합 (선택적 검색식 필터) | `{total, papers: [...]}` |
 | `POST /papers/count` | `{expression}` | 검색식에 맞는 논문 개수만 | `{total}` |
 
-- 검색 결과 항목: `{id, title, authors, abstract, score}`
+- 검색 결과 항목: `{id, title, authors, abstract, score, similarity?}`
 - `total`은 `track_total_hits=true`로 정확한 개수를 반환한다.
   단, semantic 검색은 kNN 특성상 상위 k개 기준의 개수이다(전체 모수 개수는
   expression 검색과 `POST /papers/count`가 담당).
+- 코사인 유사도 (`similarity`, 2026-06-02 추가):
+  - **semantic 검색에서만** 채워진다 (expression/hybrid는 `null`).
+  - 인덱스가 `innerproduct` space이고 임베딩이 L2 정규화되어 내적 = 코사인이다.
+    OpenSearch knn `_score`에서 산술 역산만 한다 (검색 후 재계산·재임베딩 없음):
+    `score ≥ 1 → cos = score − 1`, `score < 1 → cos = 1 − 1/score`.
+  - hybrid는 정규화 파이프라인(min_max)이 `_score`를 변형하므로 코사인 복원 불가 → `null`.
 - `limit`: 기본 10, 최소 1, 최대 100
 - 입력 검증(Pydantic 스키마 경계 검증):
   - `title`, `abstract`, `query`, `expression`: 공백만으로 구성 불가 (strip 후 길이 ≥ 1)

@@ -2865,3 +2865,134 @@ uv run ruff format . && uv run ruff check . && uv run ty check && uv run pytest 
 git add app/papers/schemas.py app/papers/service.py app/papers/router.py tests/papers/test_papers_api.py
 git commit -m "feat: 논문 ID에 임의 문자열 허용 (생략 시 UUID4 생성 유지)"
 ```
+
+---
+
+### Task 19: 벡터 검색에 코사인 유사도(similarity) 노출 (스펙 §4, 2026-06-02)
+
+**Files:**
+- Modify: `app/papers/schemas.py`
+- Modify: `app/papers/service.py`
+- Test: `tests/papers/test_search_api.py`, `tests/integration/test_search_integration.py`
+
+배경: semantic 검색 응답에 OpenSearch `_score`(그대로 유지) 외에 코사인 유사도
+`similarity`를 함께 제공한다. innerproduct space + L2 정규화 임베딩이므로 `_score`에서
+산술 역산만 한다 (검색 후 재계산 없음). expression/hybrid는 `null`.
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`tests/papers/test_search_api.py`에서 — semantic 응답에 similarity가 채워지고
+expression 응답에는 null인지 검증. 기존 `test_semantic_search_uses_query_embedding`
+바로 뒤에 추가:
+
+```python
+async def test_semantic_search_includes_cosine_similarity(client, fake_opensearch, fake_embeddings) -> None:
+    hit = {**SAMPLE_HIT, "_score": 1.42}  # innerproduct: score-1 = cosine
+    fake_opensearch.search_response = hits_response(1, [hit])
+
+    response = await client.post("/papers/search/semantic", json={"query": "이차전지"})
+
+    paper = response.json()["papers"][0]
+    assert paper["score"] == 1.42
+    assert paper["similarity"] == pytest.approx(0.42)
+
+
+async def test_semantic_similarity_for_negative_inner_product(client, fake_opensearch, fake_embeddings) -> None:
+    hit = {**SAMPLE_HIT, "_score": 0.5}  # score<1 → cos = 1 - 1/score = -1.0
+    fake_opensearch.search_response = hits_response(1, [hit])
+
+    response = await client.post("/papers/search/semantic", json={"query": "이차전지"})
+
+    assert response.json()["papers"][0]["similarity"] == pytest.approx(-1.0)
+
+
+async def test_expression_search_has_null_similarity(client, fake_opensearch) -> None:
+    fake_opensearch.search_response = hits_response(1, [SAMPLE_HIT])
+
+    response = await client.post("/papers/search/expression", json={"expression": "배터리"})
+
+    assert response.json()["papers"][0]["similarity"] is None
+```
+
+(파일 상단에 `import pytest`가 없으면 추가.)
+
+- [ ] **Step 2: 테스트 실패 확인**
+
+Run: `uv run pytest tests/papers/test_search_api.py -v`
+Expected: 신규 3개 중 similarity 검증 FAIL (필드 없음 → KeyError 또는 None)
+
+- [ ] **Step 3: 구현**
+
+`app/papers/schemas.py` — `PaperSearchResult`에 필드 추가:
+
+```python
+class PaperSearchResult(PaperResponse):
+    score: float
+    similarity: float | None = None
+    """코사인 유사도. semantic 검색에서만 채워지고 그 외에는 None."""
+```
+
+`app/papers/service.py` —
+① `_score`에서 코사인을 역산하는 순수 헬퍼 추가 (innerproduct 변환의 역):
+
+```python
+def _cosine_from_score(score: float) -> float:
+    """OpenSearch innerproduct knn _score를 코사인 유사도로 역산한다.
+
+    L2 정규화 임베딩이라 내적 = 코사인. OpenSearch 변환:
+    내적 ≥ 0 → score = 내적 + 1, 내적 < 0 → score = 1 / (1 - 내적).
+    """
+    if score >= 1.0:
+        return score - 1.0
+    return 1.0 - 1.0 / score
+```
+
+② `_to_search_response`가 similarity 채움 여부를 선택하도록 파라미터 추가:
+
+```python
+def _to_search_response(response: dict, *, with_similarity: bool = False) -> SearchResponse:
+    hits = response["hits"]
+    papers = [
+        PaperSearchResult(
+            id=hit["_id"],
+            score=hit["_score"],
+            similarity=_cosine_from_score(hit["_score"]) if with_similarity else None,
+            **hit["_source"],
+        )
+        for hit in hits["hits"]
+    ]
+    return SearchResponse(total=hits["total"]["value"], papers=papers)
+```
+
+③ `search_semantic`의 반환만 `with_similarity=True`로 변경:
+
+```python
+    return _to_search_response(response, with_similarity=True)
+```
+
+(expression/hybrid는 기존 `_to_search_response(response)` 그대로 — similarity None.)
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `uv run pytest tests/ -q`
+Expected: 전체 PASS
+
+- [ ] **Step 5: 통합 테스트 보강** — `test_index_search_and_count_end_to_end`의
+  semantic 검색 어서션 블록에 similarity 범위 검증 추가:
+
+```python
+    assert semantic_result.papers[0].similarity is not None
+    assert -1.0 <= semantic_result.papers[0].similarity <= 1.0
+```
+
+(기존 `semantic_result.papers[0].id == battery.id` 어서션 바로 뒤.)
+
+Run: `uv run pytest tests/integration/ -v` (서비스 기동 시 PASS)
+
+- [ ] **Step 6: 품질 게이트와 커밋**
+
+```bash
+uv run ruff format . && uv run ruff check . && uv run ty check && uv run pytest tests/ -q
+git add app/papers/schemas.py app/papers/service.py tests/papers/test_search_api.py tests/integration/test_search_integration.py
+git commit -m "feat: 벡터 검색 응답에 코사인 유사도(similarity) 추가"
+```
