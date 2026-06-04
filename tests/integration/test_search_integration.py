@@ -117,6 +117,8 @@ async def test_index_search_and_count_end_to_end(opensearch: AsyncOpenSearch, em
         opensearch, embeddings, TEST_INDEX, "고체 전해질 기반 이차전지", limit=2
     )
     assert semantic_result.papers[0].id == battery.id
+    assert semantic_result.papers[0].similarity is not None
+    assert -1.0 <= semantic_result.papers[0].similarity <= 1.0
 
     # 하이브리드 검색: 정규화 파이프라인 경유
     hybrid_result = await service.search_hybrid(opensearch, embeddings, TEST_INDEX, "고체 전해질 배터리", limit=2)

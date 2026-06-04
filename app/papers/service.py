@@ -106,7 +106,7 @@ async def search_semantic(
         "query": {"knn": {"embedding": {"vector": embedding, "k": limit}}},
     }
     response = await opensearch.search(index=index, body=body)
-    return _to_search_response(response)
+    return _to_search_response(response, with_similarity=True)
 
 
 async def search_hybrid(
@@ -140,7 +140,26 @@ async def search_hybrid(
     return _to_search_response(response)
 
 
-def _to_search_response(response: dict) -> SearchResponse:
+def _cosine_from_score(score: float) -> float:
+    """OpenSearch innerproduct knn _score를 코사인 유사도로 역산한다.
+
+    L2 정규화 임베딩이라 내적 = 코사인. OpenSearch 변환:
+    내적 ≥ 0 → score = 내적 + 1, 내적 < 0 → score = 1 / (1 - 내적).
+    """
+    if score >= 1.0:
+        return score - 1.0
+    return 1.0 - 1.0 / score
+
+
+def _to_search_response(response: dict, *, with_similarity: bool = False) -> SearchResponse:
     hits = response["hits"]
-    papers = [PaperSearchResult(id=hit["_id"], score=hit["_score"], **hit["_source"]) for hit in hits["hits"]]
+    papers = [
+        PaperSearchResult(
+            id=hit["_id"],
+            score=hit["_score"],
+            similarity=_cosine_from_score(hit["_score"]) if with_similarity else None,
+            **hit["_source"],
+        )
+        for hit in hits["hits"]
+    ]
     return SearchResponse(total=hits["total"]["value"], papers=papers)

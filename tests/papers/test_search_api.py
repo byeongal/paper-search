@@ -1,3 +1,4 @@
+import pytest
 from opensearchpy.exceptions import ConnectionError as OpenSearchConnectionError
 
 from app.embeddings import EmbeddingUnavailable
@@ -21,6 +22,7 @@ async def test_expression_search_returns_total_and_papers(client, fake_opensearc
             "authors": ["김철수"],
             "abstract": "황화물계 고체 전해질 연구",
             "score": 1.5,
+            "similarity": None,
         }
     ]
 
@@ -89,6 +91,34 @@ async def test_semantic_search_uses_query_embedding(client, fake_opensearch, fak
     body = fake_opensearch.last_search["body"]
     assert body["size"] == 3
     assert body["query"] == {"knn": {"embedding": {"vector": [0.2] * EMBEDDING_DIMENSION, "k": 3}}}
+
+
+async def test_semantic_search_includes_cosine_similarity(client, fake_opensearch, fake_embeddings) -> None:
+    hit = {**SAMPLE_HIT, "_score": 1.42}  # innerproduct: score-1 = cosine
+    fake_opensearch.search_response = hits_response(1, [hit])
+
+    response = await client.post("/papers/search/semantic", json={"query": "이차전지"})
+
+    paper = response.json()["papers"][0]
+    assert paper["score"] == 1.42
+    assert paper["similarity"] == pytest.approx(0.42)
+
+
+async def test_semantic_similarity_for_negative_inner_product(client, fake_opensearch, fake_embeddings) -> None:
+    hit = {**SAMPLE_HIT, "_score": 0.5}  # score<1 → cos = 1 - 1/score = -1.0
+    fake_opensearch.search_response = hits_response(1, [hit])
+
+    response = await client.post("/papers/search/semantic", json={"query": "이차전지"})
+
+    assert response.json()["papers"][0]["similarity"] == pytest.approx(-1.0)
+
+
+async def test_expression_search_has_null_similarity(client, fake_opensearch) -> None:
+    fake_opensearch.search_response = hits_response(1, [SAMPLE_HIT])
+
+    response = await client.post("/papers/search/expression", json={"expression": "배터리"})
+
+    assert response.json()["papers"][0]["similarity"] is None
 
 
 async def test_semantic_search_rejects_blank_query(client, fake_opensearch, fake_embeddings) -> None:

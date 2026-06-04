@@ -59,6 +59,8 @@ class PaperResponse(CustomModel):
 
 class PaperSearchResult(PaperResponse):
     score: float
+    similarity: float | None = None
+    """코사인 유사도. semantic 검색에서만 채워지고 그 외에는 None."""
 
 
 class SearchResponse(CustomModel):
