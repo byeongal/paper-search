@@ -7,13 +7,22 @@ from opensearchpy import AsyncOpenSearch
 from opensearchpy.exceptions import ConflictError, NotFoundError
 
 from app.embeddings import EmbeddingClient
-from app.papers import kipris, query_builder
 from app.papers.exceptions import PaperAlreadyExists, PaperNotFound
-from app.papers.index import HYBRID_PIPELINE_ID
-from app.papers.schemas import PaperContent, PaperCreate, PaperResponse, PaperSearchResult, PaperUpdate, SearchResponse
+from app.papers.schemas import (
+    PaperContent,
+    PaperCreate,
+    PaperResponse,
+    PaperSearchResult,
+    PaperUpdate,
+    RankingMode,
+    SearchBoost,
+    SearchFieldOption,
+    SearchRequest,
+    SearchResponse,
+)
 
 
-_SOURCE_WITHOUT_EMBEDDING = {"excludes": ["embedding"]}
+_SOURCE_WITHOUT_EMBEDDING = {"excludes": ["title_embedding", "abstract_embedding"]}
 
 
 async def add_paper(
@@ -57,9 +66,18 @@ async def delete_paper(opensearch: AsyncOpenSearch, index: str, paper_id: str) -
 
 
 async def _build_document(embeddings: EmbeddingClient, paper: PaperContent) -> dict[str, Any]:
-    """본문 + 문서 임베딩으로 색인 문서를 만든다 (id는 문서 메타데이터라 본문에서 제외)."""
-    embedding = await embeddings.embed_document(f"{paper.title}\n{paper.abstract}")
-    return {**paper.model_dump(exclude={"id"}), "embedding": embedding}
+    """본문 + 제목/초록 임베딩으로 색인 문서를 만든다.
+
+    필드별 가중치/필드 선택을 벡터 검색에도 적용하기 위해 제목·초록을 분리 색인한다
+    (id는 문서 메타데이터라 본문에서 제외).
+    """
+    title_embedding = await embeddings.embed_document(paper.title)
+    abstract_embedding = await embeddings.embed_document(paper.abstract)
+    return {
+        **paper.model_dump(exclude={"id"}),
+        "title_embedding": title_embedding,
+        "abstract_embedding": abstract_embedding,
+    }
 
 
 async def get_paper(opensearch: AsyncOpenSearch, index: str, paper_id: str) -> PaperResponse:
@@ -67,77 +85,134 @@ async def get_paper(opensearch: AsyncOpenSearch, index: str, paper_id: str) -> P
         response = await opensearch.get(index=index, id=paper_id)
     except NotFoundError as exc:
         raise PaperNotFound() from exc
-    # _source의 embedding 필드는 PaperResponse에 없으므로 Pydantic이 무시한다.
+    # _source의 임베딩 필드는 PaperResponse에 없으므로 Pydantic이 무시한다.
     return PaperResponse(id=response["_id"], **response["_source"])
 
 
-async def search_expression(opensearch: AsyncOpenSearch, index: str, expression: str, limit: int) -> SearchResponse:
-    """KIPRIS 검색식으로 제목+초록을 검색한다. total은 정확한 개수다."""
-    query = query_builder.build_query(kipris.parse(expression))
+async def search(
+    opensearch: AsyncOpenSearch,
+    embeddings: EmbeddingClient,
+    index: str,
+    request: SearchRequest,
+) -> SearchResponse:
+    """필드 선택·랭킹 방식·가중치에 따라 검색한다."""
+    if request.ranking is RankingMode.BM25:
+        return await _search_bm25(opensearch, index, request)
+    if request.ranking is RankingMode.VECTOR:
+        return await _search_vector(opensearch, embeddings, index, request)
+    return await _search_hybrid(opensearch, embeddings, index, request)
+
+
+async def _search_bm25(opensearch: AsyncOpenSearch, index: str, request: SearchRequest) -> SearchResponse:
+    """BM25(multi_match) 어휘 검색. total은 정확한 개수다."""
     body = {
-        "size": limit,
+        "size": request.limit,
         "_source": _SOURCE_WITHOUT_EMBEDDING,
         "track_total_hits": True,
-        "query": query,
+        "query": _build_bm25_query(request),
     }
     response = await opensearch.search(index=index, body=body)
     return _to_search_response(response)
 
 
-async def count_papers(opensearch: AsyncOpenSearch, index: str, expression: str) -> int:
-    """KIPRIS 검색식 조건을 만족하는 논문 개수를 반환한다."""
-    query = query_builder.build_query(kipris.parse(expression))
-    response = await opensearch.count(index=index, body={"query": query})
-    return response["count"]
-
-
-async def search_semantic(
+async def _search_vector(
     opensearch: AsyncOpenSearch,
     embeddings: EmbeddingClient,
     index: str,
-    query: str,
-    limit: int,
+    request: SearchRequest,
 ) -> SearchResponse:
-    """발명 내용을 임베딩하여 kNN 벡터 검색한다. total은 상위 k개 기준이다."""
-    embedding = await embeddings.embed_query(query)
-    body = {
-        "size": limit,
-        "_source": _SOURCE_WITHOUT_EMBEDDING,
-        "query": {"knn": {"embedding": {"vector": embedding, "k": limit}}},
-    }
-    response = await opensearch.search(index=index, body=body)
-    return _to_search_response(response, with_similarity=True)
+    """kNN 벡터 검색. total은 상위 k개 기준이다.
 
-
-async def search_hybrid(
-    opensearch: AsyncOpenSearch,
-    embeddings: EmbeddingClient,
-    index: str,
-    query: str,
-    limit: int,
-    expression: str | None = None,
-) -> SearchResponse:
-    """BM25(multi_match)와 벡터 점수를 정규화 파이프라인으로 융합해 검색한다.
-
-    expression이 주어지면 검색식 조건을 양쪽 서브쿼리의 필터로 적용한다
-    (점수 영향 없음 — 스펙 §7.1).
+    단일 필드(title/abstract)면 점수가 단일 kNN 코사인이라 similarity를 채운다.
+    both는 두 kNN의 가중 합이라 코사인이 아니므로 similarity는 None.
     """
-    embedding = await embeddings.embed_query(query)
-    bm25_query: dict[str, Any] = {"multi_match": {"query": query, "fields": list(query_builder.SEARCH_FIELDS)}}
-    knn_inner: dict[str, Any] = {"vector": embedding, "k": limit}
-    if expression is not None:
-        filter_query = query_builder.build_query(kipris.parse(expression))
-        # OpenSearch DSL: bool.filter는 배열, knn.filter는 단일 쿼리 객체를 받는다 (의도된 비대칭).
-        bm25_query = {"bool": {"must": [bm25_query], "filter": [filter_query]}}
-        knn_inner = {**knn_inner, "filter": filter_query}
+    embedding = await embeddings.embed_query(request.query)
     body = {
-        "size": limit,
+        "size": request.limit,
+        "_source": _SOURCE_WITHOUT_EMBEDDING,
+        "query": _build_vector_query(embedding, request),
+    }
+    response = await opensearch.search(index=index, body=body)
+    with_similarity = request.field is not SearchFieldOption.BOTH
+    return _to_search_response(response, with_similarity=with_similarity)
+
+
+async def _search_hybrid(
+    opensearch: AsyncOpenSearch,
+    embeddings: EmbeddingClient,
+    index: str,
+    request: SearchRequest,
+) -> SearchResponse:
+    """BM25와 벡터 점수를 검색 시점 인라인 파이프라인으로 정규화·융합한다."""
+    embedding = await embeddings.embed_query(request.query)
+    body = {
+        "size": request.limit,
         "_source": _SOURCE_WITHOUT_EMBEDDING,
         "track_total_hits": True,
-        "query": {"hybrid": {"queries": [bm25_query, {"knn": {"embedding": knn_inner}}]}},
+        "query": {"hybrid": {"queries": [_build_bm25_query(request), _build_vector_query(embedding, request)]}},
+        "search_pipeline": _inline_hybrid_pipeline(_normalized_method_weights(request.boost)),
     }
-    response = await opensearch.search(index=index, body=body, params={"search_pipeline": HYBRID_PIPELINE_ID})
+    response = await opensearch.search(index=index, body=body)
     return _to_search_response(response)
+
+
+def _fields_with_boost(field: SearchFieldOption, boost: SearchBoost) -> list[str]:
+    """선택된 BM25 검색 필드에 `^가중치`를 붙여 반환한다."""
+    title = f"title^{boost.title}"
+    abstract = f"abstract^{boost.abstract}"
+    if field is SearchFieldOption.TITLE:
+        return [title]
+    if field is SearchFieldOption.ABSTRACT:
+        return [abstract]
+    return [title, abstract]
+
+
+def _build_bm25_query(request: SearchRequest) -> dict[str, Any]:
+    return {"multi_match": {"query": request.query, "fields": _fields_with_boost(request.field, request.boost)}}
+
+
+def _knn_clause(field_name: str, embedding: list[float], k: int, boost: float | None = None) -> dict[str, Any]:
+    inner: dict[str, Any] = {"vector": embedding, "k": k}
+    if boost is not None:
+        inner = {**inner, "boost": boost}
+    return {"knn": {field_name: inner}}
+
+
+def _build_vector_query(embedding: list[float], request: SearchRequest) -> dict[str, Any]:
+    """필드 선택에 따라 kNN 쿼리를 만든다. both는 두 임베딩을 필드 가중치로 합산한다."""
+    field, boost, k = request.field, request.boost, request.limit
+    if field is SearchFieldOption.BOTH:
+        return {
+            "bool": {
+                "should": [
+                    _knn_clause("title_embedding", embedding, k, boost.title),
+                    _knn_clause("abstract_embedding", embedding, k, boost.abstract),
+                ]
+            }
+        }
+    return _knn_clause(f"{field.value}_embedding", embedding, k)
+
+
+def _normalized_method_weights(boost: SearchBoost) -> list[float]:
+    """[bm25, vector] 가중치를 합=1로 정규화한다 (arithmetic_mean 규약)."""
+    total = boost.bm25 + boost.vector
+    if total <= 0:
+        return [0.5, 0.5]
+    return [boost.bm25 / total, boost.vector / total]
+
+
+def _inline_hybrid_pipeline(weights: list[float]) -> dict[str, Any]:
+    """검색 시점 인라인 search pipeline (min_max 정규화 + 가중 산술 평균)."""
+    return {
+        "phase_results_processors": [
+            {
+                "normalization-processor": {
+                    "normalization": {"technique": "min_max"},
+                    "combination": {"technique": "arithmetic_mean", "parameters": {"weights": weights}},
+                }
+            }
+        ]
+    }
 
 
 def _cosine_from_score(score: float) -> float:

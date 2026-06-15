@@ -25,7 +25,8 @@ async def test_add_paper_indexes_document_embedding(client, fake_opensearch, fak
     created = await client.post("/papers", json=PAPER_PAYLOAD)
 
     stored = fake_opensearch.documents[created.json()["id"]]
-    assert stored["embedding"] == [0.1] * EMBEDDING_DIMENSION
+    assert stored["title_embedding"] == [0.1] * EMBEDDING_DIMENSION
+    assert stored["abstract_embedding"] == [0.1] * EMBEDDING_DIMENSION
     assert stored["title"] == PAPER_PAYLOAD["title"]
     assert "id" not in stored  # 문서 본문에 id 필드를 중복 저장하지 않는다
 
@@ -36,10 +37,11 @@ async def test_add_paper_rejects_blank_title(client, fake_opensearch, fake_embed
     assert response.status_code == 422
 
 
-async def test_add_paper_rejects_empty_authors(client, fake_opensearch, fake_embeddings) -> None:
+async def test_add_paper_allows_empty_authors(client, fake_opensearch, fake_embeddings) -> None:
     response = await client.post("/papers", json={**PAPER_PAYLOAD, "authors": []})
 
-    assert response.status_code == 422
+    assert response.status_code == 201
+    assert response.json()["authors"] == []
 
 
 async def test_get_paper_returns_document(client, fake_opensearch, fake_embeddings) -> None:
@@ -110,7 +112,8 @@ async def test_update_paper_replaces_document_and_reembeds(client, fake_opensear
     assert response.json() == {"id": paper_id, **UPDATED_PAYLOAD}
     stored = fake_opensearch.documents[paper_id]
     assert stored["title"] == UPDATED_PAYLOAD["title"]
-    assert stored["embedding"] == [0.1] * EMBEDDING_DIMENSION  # 임베딩 재계산됨
+    assert stored["title_embedding"] == [0.1] * EMBEDDING_DIMENSION  # 임베딩 재계산됨
+    assert stored["abstract_embedding"] == [0.1] * EMBEDDING_DIMENSION
 
 
 async def test_update_unknown_paper_returns_404(client, fake_opensearch, fake_embeddings) -> None:

@@ -62,6 +62,11 @@ services:
     environment:
       OPENSEARCH_URL: http://opensearch:9200
       EMBEDDING_BASE_URL: http://embedding:8000
+      # voyage-4-nano는 용도별 프롬프트를 prefix로 요구한다
+      # (models/voyage-4-nano/config_sentence_transformers.json의 prompts 항목).
+      # 다른 모델로 교체 시 빈 문자열로 두거나 알맞게 변경한다.
+      QUERY_PROMPT: "Represent the query for retrieving supporting documents: "
+      DOC_PROMPT: "Represent the document for retrieval: "
     ports:
       - "18000:8000"  # 호스트 8000은 vLLM이 사용하므로 18000으로 노출
     depends_on:

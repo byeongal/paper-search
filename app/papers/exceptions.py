@@ -1,8 +1,4 @@
-from app.exceptions import BadRequest, DetailedException, NotFound
-
-
-class InvalidSearchExpression(BadRequest):
-    detail = "잘못된 검색식입니다"
+from app.exceptions import DetailedException, NotFound
 
 
 class PaperNotFound(NotFound):

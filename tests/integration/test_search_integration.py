@@ -8,7 +8,14 @@ from app.config import get_settings
 from app.embeddings import EmbeddingClient
 from app.papers import service
 from app.papers.index import ensure_search_resources
-from app.papers.schemas import PaperCreate, PaperUpdate
+from app.papers.schemas import (
+    PaperCreate,
+    PaperUpdate,
+    RankingMode,
+    SearchBoost,
+    SearchFieldOption,
+    SearchRequest,
+)
 
 
 pytestmark = pytest.mark.integration
@@ -88,50 +95,77 @@ async def embeddings() -> AsyncIterator[EmbeddingClient]:
     except httpx.HTTPError:
         await http_client.aclose()
         pytest.skip("임베딩 서비스가 실행 중이지 않습니다 (docker compose up embedding)")
-    yield EmbeddingClient(http_client=http_client, model=settings.embedding_model)
+    yield EmbeddingClient(
+        http_client=http_client,
+        model=settings.embedding_model,
+        query_prompt=settings.query_prompt,
+        doc_prompt=settings.doc_prompt,
+    )
     await http_client.aclose()
 
 
-async def test_index_search_and_count_end_to_end(opensearch: AsyncOpenSearch, embeddings: EmbeddingClient) -> None:
+def _request(query: str, **kwargs) -> SearchRequest:
+    return SearchRequest(query=query, **kwargs)
+
+
+async def test_index_search_and_crud_end_to_end(opensearch: AsyncOpenSearch, embeddings: EmbeddingClient) -> None:
     settings = get_settings()
     await ensure_search_resources(opensearch, TEST_INDEX, settings.embedding_dimension)
 
     battery = await service.add_paper(opensearch, embeddings, TEST_INDEX, BATTERY_PAPER)
-    await service.add_paper(opensearch, embeddings, TEST_INDEX, NEURAL_PAPER)
+    neural = await service.add_paper(opensearch, embeddings, TEST_INDEX, NEURAL_PAPER)
 
-    # 검색식: AND + NOT (Nori 형태소 분석 경유)
-    expression_result = await service.search_expression(opensearch, TEST_INDEX, "전해질*!신경망", limit=10)
-    assert expression_result.total == 1
-    assert expression_result.papers[0].id == battery.id
-
-    # 구문 검색
-    phrase_result = await service.search_expression(opensearch, TEST_INDEX, '"고체 전해질"', limit=10)
-    assert phrase_result.total == 1
-
-    # 개수 조회
-    count = await service.count_papers(opensearch, TEST_INDEX, "전해질+신경망")
-    assert count == 2
-
-    # 벡터 검색: 발명 내용과 의미가 가까운 논문이 1위
-    semantic_result = await service.search_semantic(
-        opensearch, embeddings, TEST_INDEX, "고체 전해질 기반 이차전지", limit=2
+    # BM25 검색: 어휘 일치, total은 정확한 개수
+    bm25_result = await service.search(
+        opensearch, embeddings, TEST_INDEX, _request("고체 전해질", ranking=RankingMode.BM25, limit=10)
     )
-    assert semantic_result.papers[0].id == battery.id
-    assert semantic_result.papers[0].similarity is not None
-    assert -1.0 <= semantic_result.papers[0].similarity <= 1.0
+    assert bm25_result.papers[0].id == battery.id
+    assert bm25_result.total == 1
 
-    # 하이브리드 검색: 정규화 파이프라인 경유
-    hybrid_result = await service.search_hybrid(opensearch, embeddings, TEST_INDEX, "고체 전해질 배터리", limit=2)
+    # BM25 + 제목 필드 한정 검색: 제목에 "신경망"이 있는 논문이 잡힌다
+    title_only = await service.search(
+        opensearch,
+        embeddings,
+        TEST_INDEX,
+        _request("신경망", ranking=RankingMode.BM25, field=SearchFieldOption.TITLE, limit=10),
+    )
+    assert neural.id in {paper.id for paper in title_only.papers}
+
+    # 벡터 검색(제목 임베딩): 발명 내용과 의미가 가까운 논문이 1위, similarity 채워짐
+    vector_result = await service.search(
+        opensearch,
+        embeddings,
+        TEST_INDEX,
+        _request("고체 전해질 기반 이차전지", ranking=RankingMode.VECTOR, field=SearchFieldOption.TITLE, limit=2),
+    )
+    assert vector_result.papers[0].id == battery.id
+    assert vector_result.papers[0].similarity is not None
+    assert -1.0 <= vector_result.papers[0].similarity <= 1.0
+
+    # 벡터 검색(제목+초록 결합): similarity는 None
+    vector_both = await service.search(
+        opensearch,
+        embeddings,
+        TEST_INDEX,
+        _request("고체 전해질 기반 이차전지", ranking=RankingMode.VECTOR, field=SearchFieldOption.BOTH, limit=2),
+    )
+    assert vector_both.papers[0].id == battery.id
+    assert vector_both.papers[0].similarity is None
+
+    # 하이브리드 검색: 인라인 정규화 파이프라인 경유
+    hybrid_result = await service.search(opensearch, embeddings, TEST_INDEX, _request("고체 전해질 배터리", limit=2))
     assert hybrid_result.papers[0].id == battery.id
 
-    # 하이브리드 + 검색식 필터: 전해질 조건으로 모수를 좁히면 배터리 논문만 잡힌다
-    filtered_hybrid = await service.search_hybrid(
-        opensearch, embeddings, TEST_INDEX, "모델 경량화", limit=2, expression="전해질*!신경망"
+    # 하이브리드 + 가중치: BM25 비중을 높여도 동작한다
+    weighted_hybrid = await service.search(
+        opensearch,
+        embeddings,
+        TEST_INDEX,
+        _request("고체 전해질 배터리", boost=SearchBoost(bm25=0.8, vector=0.2), limit=2),
     )
-    assert filtered_hybrid.total == 1
-    assert filtered_hybrid.papers[0].id == battery.id
+    assert weighted_hybrid.papers[0].id == battery.id
 
-    # 수정: 임베딩 재계산 후에도 시맨틱 검색이 동작
+    # 수정: 임베딩 재계산 후에도 벡터 검색이 동작
     await service.update_paper(
         opensearch,
         embeddings,
@@ -146,12 +180,13 @@ async def test_index_search_and_count_end_to_end(opensearch: AsyncOpenSearch, em
     updated = await service.get_paper(opensearch, TEST_INDEX, battery.id)
     assert "산화물계" in updated.title
 
-    # 삭제: 삭제 후 count가 줄어든다
+    # 삭제: 삭제 후 BM25 검색에서 빠진다
     await service.delete_paper(opensearch, TEST_INDEX, battery.id)
-    assert await service.count_papers(opensearch, TEST_INDEX, "전해질+신경망") == 1
+    after_delete = await service.search(
+        opensearch, embeddings, TEST_INDEX, _request("고체 전해질", ranking=RankingMode.BM25, limit=10)
+    )
+    assert battery.id not in {paper.id for paper in after_delete.papers}
 
     # 긴 초록 회귀 케이스: NaN 임베딩 없이 색인되어야 한다 (fp16 dtype 버그 회귀 방지).
-    # 주의: Nori 분석상 이 논문 제목("삶의 질")이 "전해질" 검색과 부분 일치하므로
-    # 위의 count 어서션들 뒤에 추가해야 한다.
     long_paper = await service.add_paper(opensearch, embeddings, TEST_INDEX, LONG_ABSTRACT_PAPER)
     assert (await service.get_paper(opensearch, TEST_INDEX, long_paper.id)).id == long_paper.id

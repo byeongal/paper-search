@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     embedding_dimension: int = 2048
     papers_index: str = "papers"
 
+    # 임베딩 입력 prefix. 모델이 용도별 프롬프트를 요구하면 환경 변수로 주입한다
+    # (예: voyage-4-nano). 기본은 빈 문자열 — prefix 없이 원문을 그대로 임베딩한다.
+    query_prompt: str = ""
+    doc_prompt: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

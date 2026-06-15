@@ -1,7 +1,13 @@
+import logging
 from typing import cast
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+
+
+logger = logging.getLogger(__name__)
+
+INTERNAL_ERROR_DETAIL = "내부 서버 오류가 발생했습니다"
 
 
 class DetailedException(Exception):
@@ -40,6 +46,13 @@ async def _handle_detailed_exception(_: Request, exc: Exception) -> JSONResponse
     return JSONResponse(status_code=detailed.status_code, content={"detail": detailed.detail})
 
 
+async def _handle_unexpected_exception(_: Request, exc: Exception) -> JSONResponse:
+    """처리되지 않은 모든 예외를 일관된 JSON 500으로 매핑한다(plain text 'Internal Server Error' 방지)."""
+    logger.error("처리되지 않은 예외", exc_info=exc)
+    return JSONResponse(status_code=500, content={"detail": INTERNAL_ERROR_DETAIL})
+
+
 def register_exception_handlers(app: FastAPI) -> None:
-    """도메인 예외를 일관된 JSON 응답으로 매핑하는 핸들러를 등록한다."""
+    """도메인 예외와 미처리 예외를 일관된 JSON 응답으로 매핑하는 핸들러를 등록한다."""
     app.add_exception_handler(DetailedException, _handle_detailed_exception)
+    app.add_exception_handler(Exception, _handle_unexpected_exception)

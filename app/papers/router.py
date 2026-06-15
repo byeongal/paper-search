@@ -3,15 +3,11 @@ from fastapi import APIRouter, status
 from app.papers import service
 from app.papers.dependencies import EmbeddingsDep, OpenSearchDep, SettingsDep
 from app.papers.schemas import (
-    CountRequest,
-    CountResponse,
-    ExpressionSearchRequest,
-    HybridSearchRequest,
     PaperCreate,
     PaperResponse,
     PaperUpdate,
+    SearchRequest,
     SearchResponse,
-    SemanticSearchRequest,
 )
 
 
@@ -57,52 +53,16 @@ async def delete_paper(
     await service.delete_paper(opensearch, settings.papers_index, paper_id)
 
 
-@router.post("/search/expression")
-async def search_expression(
-    payload: ExpressionSearchRequest,
-    opensearch: OpenSearchDep,
-    settings: SettingsDep,
-) -> SearchResponse:
-    return await service.search_expression(opensearch, settings.papers_index, payload.expression, payload.limit)
-
-
-@router.post("/search/semantic")
-async def search_semantic(
-    payload: SemanticSearchRequest,
+@router.post("/search")
+async def search_papers(
+    payload: SearchRequest,
     opensearch: OpenSearchDep,
     embeddings: EmbeddingsDep,
     settings: SettingsDep,
 ) -> SearchResponse:
-    """발명 내용과 의미가 유사한 논문을 벡터 검색한다.
+    """필드(제목/초록/제목+초록)·랭킹 방식(BM25/벡터/하이브리드)·가중치로 논문을 검색한다.
 
-    주의: 이 응답의 `total`은 kNN 상위 k개(limit) 기준이다. 조건에 맞는 전체 논문
-    개수가 필요하면 검색식 검색(`/papers/search/expression`) 또는 `/papers/count`를 사용할 것.
+    주의: 벡터/하이브리드 검색의 `total`은 kNN 상위 k개(limit) 기준이다. BM25 검색은
+    조건에 맞는 정확한 전체 개수를 반환한다.
     """
-    return await service.search_semantic(opensearch, embeddings, settings.papers_index, payload.query, payload.limit)
-
-
-@router.post("/search/hybrid")
-async def search_hybrid(
-    payload: HybridSearchRequest,
-    opensearch: OpenSearchDep,
-    embeddings: EmbeddingsDep,
-    settings: SettingsDep,
-) -> SearchResponse:
-    return await service.search_hybrid(
-        opensearch,
-        embeddings,
-        settings.papers_index,
-        payload.query,
-        payload.limit,
-        expression=payload.expression,
-    )
-
-
-@router.post("/count")
-async def count_papers(
-    payload: CountRequest,
-    opensearch: OpenSearchDep,
-    settings: SettingsDep,
-) -> CountResponse:
-    total = await service.count_papers(opensearch, settings.papers_index, payload.expression)
-    return CountResponse(total=total)
+    return await service.search(opensearch, embeddings, settings.papers_index, payload)

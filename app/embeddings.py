@@ -1,7 +1,7 @@
-"""vLLM(voyage-4-nano)의 OpenAI 호환 /v1/embeddings 엔드포인트 클라이언트.
+"""vLLM(OpenAI 호환) /v1/embeddings 엔드포인트 클라이언트.
 
-voyage-4-nano는 용도별 프롬프트를 요구한다
-(models/voyage-4-nano/config_sentence_transformers.json의 prompts 항목).
+일부 모델(예: voyage-4-nano)은 용도별 프롬프트를 prefix로 요구한다. 프롬프트는
+환경 변수(QUERY_PROMPT / DOC_PROMPT)로 주입하며, 기본은 빈 문자열이다.
 """
 
 import logging
@@ -13,9 +13,6 @@ from app.exceptions import DetailedException
 
 logger = logging.getLogger(__name__)
 
-DOCUMENT_PROMPT = "Represent the document for retrieval: "
-QUERY_PROMPT = "Represent the query for retrieving supporting documents: "
-
 
 class EmbeddingUnavailable(DetailedException):
     status_code = 503
@@ -23,19 +20,30 @@ class EmbeddingUnavailable(DetailedException):
 
 
 class EmbeddingClient:
-    """문서/쿼리 텍스트를 임베딩 벡터로 변환한다."""
+    """문서/쿼리 텍스트를 임베딩 벡터로 변환한다.
 
-    def __init__(self, http_client: httpx.AsyncClient, model: str) -> None:
+    query_prompt / doc_prompt를 각각 쿼리/문서 입력의 prefix로 사용한다.
+    """
+
+    def __init__(
+        self,
+        http_client: httpx.AsyncClient,
+        model: str,
+        query_prompt: str = "",
+        doc_prompt: str = "",
+    ) -> None:
         self._http_client = http_client
         self._model = model
+        self._query_prompt = query_prompt
+        self._doc_prompt = doc_prompt
 
     async def embed_document(self, text: str) -> list[float]:
-        """논문 색인용 임베딩을 생성한다."""
-        return await self._embed(DOCUMENT_PROMPT + text)
+        """논문 색인용 임베딩을 생성한다 ('{DOC_PROMPT}{text}')."""
+        return await self._embed(self._doc_prompt + text)
 
     async def embed_query(self, text: str) -> list[float]:
-        """검색 쿼리용 임베딩을 생성한다."""
-        return await self._embed(QUERY_PROMPT + text)
+        """검색 쿼리용 임베딩을 생성한다 ('{QUERY_PROMPT}{text}')."""
+        return await self._embed(self._query_prompt + text)
 
     async def _embed(self, text: str) -> list[float]:
         try:

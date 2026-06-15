@@ -1,3 +1,5 @@
+from enum import StrEnum
+
 from pydantic import Field, field_validator
 
 from app.models import CustomModel
@@ -19,7 +21,7 @@ class PaperContent(CustomModel):
     """논문 본문 필드 (생성/수정 공용)."""
 
     title: str
-    authors: list[str] = Field(min_length=1)
+    authors: list[str] = Field(default_factory=list, min_length=0)
     abstract: str
 
     @field_validator("title", "abstract")
@@ -68,53 +70,45 @@ class SearchResponse(CustomModel):
     papers: list[PaperSearchResult]
 
 
-class CountResponse(CustomModel):
-    total: int
+class SearchFieldOption(StrEnum):
+    """검색 대상 필드. 기본은 제목+초록(BOTH)."""
+
+    TITLE = "title"
+    ABSTRACT = "abstract"
+    BOTH = "both"
 
 
-class _TextSearchRequest(CustomModel):
+class RankingMode(StrEnum):
+    """검색 랭킹 방식. 기본은 하이브리드(HYBRID)."""
+
+    BM25 = "bm25"
+    VECTOR = "vector"
+    HYBRID = "hybrid"
+
+
+class SearchBoost(CustomModel):
+    """필드별·랭킹방식별 가중치.
+
+    - title/abstract: BM25 multi_match 및 벡터 kNN의 필드 가중치.
+    - bm25/vector: 하이브리드 점수 융합 시 두 성분의 상대 가중치(내부에서 합=1로 정규화).
+    """
+
+    title: float = Field(default=1.0, gt=0)
+    abstract: float = Field(default=1.0, gt=0)
+    bm25: float = Field(default=0.5, ge=0)
+    vector: float = Field(default=0.5, ge=0)
+
+
+class SearchRequest(CustomModel):
+    """단일 검색 요청. 필드 선택·랭킹 방식·가중치를 지정한다."""
+
     query: str
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+    field: SearchFieldOption = SearchFieldOption.BOTH
+    ranking: RankingMode = RankingMode.HYBRID
+    boost: SearchBoost = Field(default_factory=SearchBoost)
 
     @field_validator("query")
     @classmethod
     def validate_query(cls, value: str) -> str:
         return _require_text(value)
-
-
-class SemanticSearchRequest(_TextSearchRequest):
-    """발명 내용 기반 벡터 검색 요청."""
-
-
-class HybridSearchRequest(_TextSearchRequest):
-    """BM25 + 벡터 점수 융합 검색 요청.
-
-    expression이 주어지면 검색식 조건을 만족하는 논문만을 대상으로 랭킹한다
-    (필터 — 점수에는 영향 없음).
-    """
-
-    expression: str | None = None
-
-    @field_validator("expression")
-    @classmethod
-    def validate_optional_expression(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return _require_text(value)
-
-
-class _ExpressionRequest(CustomModel):
-    expression: str
-
-    @field_validator("expression")
-    @classmethod
-    def validate_expression(cls, value: str) -> str:
-        return _require_text(value)
-
-
-class ExpressionSearchRequest(_ExpressionRequest):
-    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
-
-
-class CountRequest(_ExpressionRequest):
-    """검색식 개수 조회 요청."""
