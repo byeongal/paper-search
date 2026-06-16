@@ -29,6 +29,7 @@ async def test_default_search_returns_total_and_papers(client, fake_opensearch, 
             "title": "전고체 배터리 전해질",
             "authors": ["김철수"],
             "abstract": "황화물계 고체 전해질 연구",
+            "url": None,  # _source에 url이 없으면 None으로 노출
             "score": 1.5,
             "similarity": None,  # 하이브리드는 코사인이 아니므로 None
         }

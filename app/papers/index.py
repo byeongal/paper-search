@@ -45,6 +45,7 @@ def build_index_body(dimension: int) -> dict[str, Any]:
                 "title": {"type": "text", "analyzer": "korean"},
                 "abstract": {"type": "text", "analyzer": "korean"},
                 "authors": {"type": "keyword"},
+                "url": {"type": "keyword", "index": False},  # 저장만, 검색 인덱싱 안 함
                 "title_embedding": knn_field,
                 "abstract_embedding": knn_field,
             }

@@ -37,6 +37,32 @@ async def test_add_paper_rejects_blank_title(client, fake_opensearch, fake_embed
     assert response.status_code == 422
 
 
+async def test_add_paper_omits_url_returns_null(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers", json=PAPER_PAYLOAD)
+
+    assert response.status_code == 201
+    assert response.json()["url"] is None
+
+
+async def test_add_paper_stores_url_and_returns_it(client, fake_opensearch, fake_embeddings) -> None:
+    url = "https://example.com/papers/original.pdf"
+
+    created = await client.post("/papers", json={**PAPER_PAYLOAD, "url": url})
+
+    assert created.status_code == 201
+    assert created.json()["url"] == url
+    # url은 색인 문서에 저장되지만 임베딩 대상은 아니다.
+    stored = fake_opensearch.documents[created.json()["id"]]
+    assert stored["url"] == url
+
+
+async def test_add_paper_normalizes_blank_url_to_null(client, fake_opensearch, fake_embeddings) -> None:
+    response = await client.post("/papers", json={**PAPER_PAYLOAD, "url": "   "})
+
+    assert response.status_code == 201
+    assert response.json()["url"] is None
+
+
 async def test_add_paper_allows_empty_authors(client, fake_opensearch, fake_embeddings) -> None:
     response = await client.post("/papers", json={**PAPER_PAYLOAD, "authors": []})
 
@@ -109,7 +135,7 @@ async def test_update_paper_replaces_document_and_reembeds(client, fake_opensear
     response = await client.put(f"/papers/{paper_id}", json=UPDATED_PAYLOAD)
 
     assert response.status_code == 200
-    assert response.json() == {"id": paper_id, **UPDATED_PAYLOAD}
+    assert response.json() == {"id": paper_id, **UPDATED_PAYLOAD, "url": None}
     stored = fake_opensearch.documents[paper_id]
     assert stored["title"] == UPDATED_PAYLOAD["title"]
     assert stored["title_embedding"] == [0.1] * EMBEDDING_DIMENSION  # 임베딩 재계산됨

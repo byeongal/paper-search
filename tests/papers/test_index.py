@@ -27,6 +27,8 @@ def test_index_body_has_nori_analyzer_and_knn_vectors() -> None:
     assert properties["title"]["analyzer"] == "korean"
     assert properties["abstract"]["analyzer"] == "korean"
     assert properties["authors"] == {"type": "keyword"}
+    # url은 다운로드 메타데이터로 저장만 하고 검색 인덱싱은 하지 않는다.
+    assert properties["url"] == {"type": "keyword", "index": False}
 
 
 class FakeIndices:

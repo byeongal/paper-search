@@ -23,6 +23,7 @@ class PaperContent(CustomModel):
     title: str
     authors: list[str] = Field(default_factory=list, min_length=0)
     abstract: str
+    url: str | None = None  # 검색 미사용, 데모 원본 다운로드 링크
 
     @field_validator("title", "abstract")
     @classmethod
@@ -33,6 +34,13 @@ class PaperContent(CustomModel):
     @classmethod
     def validate_authors(cls, value: list[str]) -> list[str]:
         return [_require_text(author) for author in value]
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
 
 
 class PaperCreate(PaperContent):
@@ -57,6 +65,7 @@ class PaperResponse(CustomModel):
     title: str
     authors: list[str]
     abstract: str
+    url: str | None = None
 
 
 class PaperSearchResult(PaperResponse):
